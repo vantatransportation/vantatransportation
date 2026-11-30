@@ -5,6 +5,7 @@ import OpenCalculator from "@/components/OpenCalculator";
 import TripStrip from "@/components/TripStrip";
 import HeroSlideshow from "@/components/HeroSlideshow";
 import FamilySection from "@/components/FamilySection";
+import FleetJoinSection from "@/components/FleetJoinSection";
 import { CategoryGrid, CoverageSection, CtaBand, FaqList, FleetLedger, ServiceNotes, StandardsList, TrustSection } from "@/components/Sections";
 import { getAdminClient } from "@/lib/supabase/admin";
 import { loadPublicPolicies } from "@/lib/policies";
@@ -131,6 +132,9 @@ export default async function Home() {
       )}
 
       <CtaBand title={text(content, "home.cta_title", "Ready to book your ride?")} />
+
+      {/* Last section of the page: it sits immediately before the site footer. Keep it last. */}
+      <FleetJoinSection photo={vehicles.find((v) => v.image)?.image ?? null} photoName={vehicles.find((v) => v.image)?.name} />
     </>
   );
 }

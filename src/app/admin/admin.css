@@ -107,3 +107,21 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: .92rem; min-width
 .tierpick__opt:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
 .tierpick__warn { color: var(--warn); }
 .tags { display: inline-flex; flex-wrap: wrap; gap: .3rem; }
+
+/* Fleet applications */
+.fa-cards { list-style: none; margin: 0; padding: 0; display: none; gap: .75rem; }
+.fa-cards .panel { margin-bottom: 0; display: grid; gap: .75rem; }
+.fa-cards__top { display: flex; justify-content: space-between; align-items: center; gap: .75rem; flex-wrap: wrap; }
+@media (max-width: 860px) { .fa-table { display: none; } .fa-cards { display: grid; } }
+.fa-logs { list-style: none; margin: 0 0 .75rem; padding: 0; display: grid; gap: .75rem; }
+.fa-logs li { border-left: 2px solid var(--dark-grey); padding: .3rem .8rem; display: grid; gap: .3rem; justify-items: start; }
+.confirm { border: 1px solid var(--silver); background: var(--charcoal); color: var(--light); padding: 0; width: min(460px, calc(100vw - 2rem)); margin: auto; }
+.confirm::backdrop { background: rgba(0, 0, 0, .6); }
+.confirm__body { padding: 1.25rem; display: grid; gap: 1rem; }
+.confirm__text p { margin: 0; color: var(--muted); }
+.adm-main a:focus-visible, .adm-main button:focus-visible, .adm-main select:focus-visible, .adm-main input:focus-visible, .adm-main textarea:focus-visible, .confirm button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* Admin theme toggle: compact icon version for the mobile top bar */
+.adm-top__tools { display: flex; align-items: center; gap: .5rem; }
+.theme-toggle--compact button { min-width: 44px; padding: .3rem .5rem; font-size: 1.05rem; line-height: 1; }
+.theme-toggle--compact button span[aria-hidden] { margin: 0; }

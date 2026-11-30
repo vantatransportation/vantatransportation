@@ -22,6 +22,9 @@ export function configWarnings(): ConfigWarning[] {
   return w;
 }
 
+/** Admin dashboard section that holds each entity type's record (used for the "Open ..." link in business emails). */
+const ADMIN_SECTION: Record<string, string> = { booking: "bookings", lead: "leads", quote: "quotes", fleet_application: "fleet-applications" };
+
 export const businessEmail = () => process.env.BUSINESS_NOTIFICATION_EMAIL?.trim() || DEFAULT_BUSINESS_EMAIL;
 
 async function deliver(msg: EmailMessage): Promise<SendResult | "skipped"> {
@@ -70,7 +73,7 @@ export async function notify(
     // One place builds the direct tracking link for every customer email that shows a Tracking ID (callers may still pass their own).
     const code = data._trackingId ?? data["Tracking ID"];
     const _trackUrl = data._trackUrl ?? (code ? trackingUrl(code) ?? undefined : undefined);
-    const built = buildNotification(event, { ...data, _trackUrl, _id: entity.id, _adminUrl: base ? `${base}/admin/${entity.type === "booking" ? "bookings" : entity.type === "lead" ? "leads" : "quotes"}/${entity.id}` : undefined });
+    const built = buildNotification(event, { ...data, _trackUrl, _id: entity.id, _adminUrl: base ? `${base}/admin/${ADMIN_SECTION[entity.type] ?? "quotes"}/${entity.id}` : undefined });
     const suffix = options.dedupeSuffix ?? "";
     if (built.admin) await recordAdminAlert(db, event, entity, built.admin, suffix);
     for (const msg of built.emails) {
@@ -96,7 +99,7 @@ export async function retryNotification(db: SupabaseClient, id: string): Promise
   if (data.channel !== "email") return { ok: false, message: "SMS is no longer supported. This is a historical record." };
   const p = data.payload as Partial<EmailMessage>;
   if (!p?.subject) return { ok: false, message: "This record has no stored email content." };
-  const msg: EmailMessage = { audience: p.audience ?? "business", to: p.to, replyTo: p.replyTo, subject: p.subject, heading: p.heading ?? p.subject, intro: p.intro ?? "", fields: p.fields ?? {}, ctaLabel: p.ctaLabel, ctaUrl: p.ctaUrl, footnote: p.footnote, links: p.links };
+  const msg: EmailMessage = { audience: p.audience ?? "business", to: p.to, replyTo: p.replyTo, subject: p.subject, heading: p.heading ?? p.subject, intro: p.intro ?? "", body: Array.isArray(p.body) ? p.body.filter((x): x is string => typeof x === "string") : undefined, fields: p.fields ?? {}, ctaLabel: p.ctaLabel, ctaUrl: p.ctaUrl, footnote: p.footnote, links: p.links };
   await attempt(db, data.id, msg, data.attempts ?? 0);
   const after = await db.from("notification_logs").select("status,error").eq("id", id).single();
   return after.data?.status === "sent" ? { ok: true, message: "Sent." } : { ok: false, message: after.data?.error ?? `Status: ${after.data?.status}` };

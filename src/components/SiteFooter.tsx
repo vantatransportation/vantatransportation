@@ -24,6 +24,7 @@ export default function SiteFooter({ content }: { content: Record<string, unknow
               <li><Link href="/rides">Rides we offer</Link></li>
               <li><Link href="/track">Track your ride</Link></li>
               <li><Link href="/contact">Contact</Link></li>
+              <li><Link href="/join-our-fleet">Join our fleet</Link></li>
             </ul>
           </div>
           <div>
@@ -39,6 +40,7 @@ export default function SiteFooter({ content }: { content: Record<string, unknow
         </div>
         <ThemeToggle className="theme-toggle--footer" />
         <InstallApp />
+        <nav className="footer__links" aria-label="Legal"><Link href="/privacy-policy">Privacy Policy</Link><Link href="/terms">Terms &amp; Conditions</Link></nav>
         <p className="footer__legal">© {new Date().getFullYear()} Vanta Transportation. Booking and quote requests are not confirmed until we confirm them with you directly.</p>
       </div>
     </footer>

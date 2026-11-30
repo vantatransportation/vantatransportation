@@ -604,3 +604,39 @@ table { max-width: 100%; }
 .tier-card img { width: 96px; height: 64px; border-radius: 8px; object-fit: cover; }
 .tier-card__desc { color: var(--muted); }
 @media (max-width: 520px) { .tier-card { grid-template-columns: auto 72px 1fr; } .tier-card img { width: 72px; height: 52px; } .tier-card .vcard__select { grid-column: 2 / -1; } }
+
+/* ===== Join the Vanta Fleet (home band, /join-our-fleet) ===== */
+.fleetjoin__card { background: var(--charcoal); }
+.section--charcoal.fleetjoin .fleetjoin__card { background: var(--black); }
+.fleetjoin__media .vphoto { width: 100%; height: 100%; aspect-ratio: auto !important; }
+.fleetjoin__media .vphoto img { width: 100%; height: 100%; object-fit: cover; }
+.fleetjoin__text { justify-items: center; }
+.fleetjoin__eyebrow { text-transform: uppercase; letter-spacing: .22em; font-size: .85rem; color: var(--muted); }
+.fleetjoin__note { font-size: .92rem; color: var(--muted); }
+@media (min-width: 861px) { .fleetjoin__text { justify-items: start; } }
+.fleet-page { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: clamp(1.5rem, 4vw, 3rem); align-items: start; }
+.fleet-page > * { min-width: 0; }
+.fleet-page__steps { margin: 0; padding-left: 1.2rem; display: grid; gap: .6rem; }
+@media (max-width: 860px) { .fleet-page { grid-template-columns: 1fr; } .fleet-page__aside { order: -1; } }
+.fleet-form .field input, .fleet-form .field textarea { min-width: 0; }
+.fleet-form .field textarea { width: 100%; background: var(--black); border: 1px solid var(--dark-grey); border-radius: 2px; color: var(--white); font: inherit; padding: .7rem .9rem; }
+.fleet-form input:focus-visible, .fleet-form textarea:focus-visible, .fleet-form button:focus-visible, .legal a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.footer__links { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; margin: 1rem 0 .5rem; }
+.footer__links a { color: var(--silver); text-decoration: underline; min-height: 24px; }
+
+/* ===== Legal pages ===== */
+.legal { display: grid; grid-template-columns: minmax(0, 260px) minmax(0, 1fr); gap: clamp(1.5rem, 4vw, 3.5rem); align-items: start; }
+.legal > * { min-width: 0; }
+.legal__draft { grid-column: 1 / -1; margin-top: 0; border-color: var(--warn-strong); }
+.legal__toc { position: sticky; top: calc(var(--header-h) + 1rem); }
+.legal__toc-title { font-size: 1.1rem; margin-bottom: .6rem; }
+.legal__toc ol { margin: 0; padding-left: 1.1rem; display: grid; gap: .35rem; }
+.legal__toc a { color: var(--silver); }
+.legal__body { max-width: 74ch; }
+.legal__section { scroll-margin-top: calc(var(--header-h) + 1rem); margin-bottom: 2rem; }
+.legal__section h2 { font-size: clamp(1.4rem, 3.5vw, 1.8rem); margin-bottom: .6rem; }
+.legal__section p, .legal__section li { line-height: 1.7; color: var(--light); overflow-wrap: anywhere; }
+.legal__section p + p, .legal__section ul { margin-top: .75rem; }
+.legal__section ul { padding-left: 1.2rem; display: grid; gap: .5rem; }
+.legal__review { border-left: 3px solid var(--warn-strong); background: var(--graphite); padding: .6rem .9rem; font-size: .95rem; color: var(--warn) !important; }
+@media (max-width: 860px) { .legal { grid-template-columns: 1fr; } .legal__toc { position: static; } }

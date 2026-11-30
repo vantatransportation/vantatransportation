@@ -4,7 +4,8 @@
  */
 export type NotifyEvent =
   | "booking.created" | "lead.created" | "quote.created" | "quote.responded" | "quote.revised_sent" | "booking.status_changed" | "payment.paid"
-  | "booking.approved" | "booking.confirmed" | "booking.driver_assigned" | "booking.reassigned" | "booking.rescheduled" | "booking.rejected" | "driver.assigned" | "driver.unassigned";
+  | "booking.approved" | "booking.confirmed" | "booking.driver_assigned" | "booking.reassigned" | "booking.rescheduled" | "booking.rejected" | "driver.assigned" | "driver.unassigned"
+  | "fleet.applied" | "fleet.accepted" | "fleet.rejected";
 
 export interface EmailMessage {
   audience: "business" | "customer";
@@ -13,6 +14,8 @@ export interface EmailMessage {
   subject: string;
   heading: string;
   intro: string;
+  /** Extra paragraphs after the intro. Line breaks inside a paragraph are kept. */
+  body?: string[];
   fields: Record<string, string>;
   ctaLabel?: string;
   ctaUrl?: string;
@@ -204,6 +207,57 @@ function buildNotificationBase(event: NotifyEvent, d: Data): BuiltNotification {
           fields: pick(d, ["Reference", "When"]),
         }] : [],
       };
+    case "fleet.applied": {
+      const first = d._firstName || "there";
+      const name = v(d, "Applicant");
+      return {
+        // No applicant details in the alert: browser notifications can appear on a locked screen. Staff open the record.
+        admin: { title: "New fleet application", body: "A new driver fleet application was received. Open the dashboard to review it.", link: `/admin/fleet-applications/${id}` },
+        emails: [
+          {
+            audience: "business", subject: `New Vanta Fleet Application \u2014 ${name}`, heading: "New fleet application",
+            intro: d._adminUrl ? "A driver fleet application was saved. Open it in the admin dashboard (sign-in required) to review it, add notes and change its status." : "A driver fleet application was saved. Sign in to the admin dashboard and open Fleet Applications to review it.",
+            fields: pick(d, ["Applicant", "Phone", "Email", "Vehicle", "Location", "ZIP code", "Submitted"]),
+            replyTo: d.Email ? { email: d.Email, name } : undefined, ctaLabel: "Open application", ctaUrl: d._adminUrl,
+          },
+          ...(d._customerEmail ? [{
+            audience: "customer" as const, to: customerTo(d), subject: "We\u2019ve Received Your Vanta Fleet Application", heading: "We\u2019ve received your application",
+            intro: `Hi ${first},`,
+            body: [
+              "Thank you for your interest in joining the Vanta Transportation fleet.",
+              "We\u2019ve received your application, and our team will review the information you provided. We\u2019ll contact you by phone or email regarding the next steps.",
+              "Please note that submitting an application does not guarantee acceptance into the Vanta fleet.",
+              "Thank you for your interest in Vanta Transportation.",
+              "Best regards,\nVanta Transportation Team",
+            ],
+            fields: {},
+          }] : []),
+        ],
+      };
+    }
+    case "fleet.accepted":
+    case "fleet.rejected": {
+      const first = d._firstName || "there";
+      if (!d._customerEmail) return { admin: null, emails: [] };
+      const accepted = event === "fleet.accepted";
+      return {
+        admin: null,
+        emails: [{
+          audience: "customer", to: customerTo(d), subject: accepted ? "An update on your Vanta Fleet application" : "Your Vanta Fleet application", heading: accepted ? "Your application has been accepted" : "An update on your application",
+          intro: `Hi ${first},`,
+          body: accepted ? [
+            "Thank you for applying to join the Vanta Transportation fleet. After reviewing your application, we are pleased to let you know that it has been accepted.",
+            "Our team will contact you by phone or email about the next steps. Please note that acceptance of your application is not an activated driver account, and no rides are assigned until onboarding is completed with our team.",
+            "Best regards,\nVanta Transportation Team",
+          ] : [
+            "Thank you for your interest in joining the Vanta Transportation fleet, and for the time you took to apply.",
+            "After reviewing your application, we are unable to move forward with it at this time. We appreciate your interest in Vanta Transportation.",
+            "Best regards,\nVanta Transportation Team",
+          ],
+          fields: {},
+        }],
+      };
+    }
     case "booking.status_changed": {
       const copy = STATUS_COPY[d._status ?? ""] ?? { subject: `Your booking is now ${v(d, "Status")}`, intro: `The status of your booking is now: ${v(d, "Status")}.` };
       return {
@@ -219,7 +273,7 @@ export function renderEmail(m: EmailMessage): { html: string; text: string } {
   const rows = Object.entries(m.fields).map(([k, val]) => { const u = linkFor(k); return `<tr><td style="padding:6px 12px 6px 0;color:#8a8f98;vertical-align:top;white-space:nowrap">${escapeHtml(k)}</td><td style="padding:6px 0;color:#14161a;white-space:pre-wrap">${u ? `<a href="${escapeHtml(u)}" style="color:#14161a;font-weight:bold;text-decoration:underline">${escapeHtml(val)}</a>` : escapeHtml(val)}</td></tr>`; }).join("");
   const safeUrl = m.ctaUrl && /^https?:\/\//i.test(m.ctaUrl) ? m.ctaUrl : null;
   const cta = safeUrl && m.ctaLabel ? `<p style="margin:24px 0"><a href="${escapeHtml(safeUrl)}" style="background:#14161a;color:#fff;padding:12px 22px;text-decoration:none;border-radius:4px;display:inline-block">${escapeHtml(m.ctaLabel)}</a></p>` : "";
-  const html = `<!doctype html><html><body style="margin:0;background:#f3f4f6;font-family:Arial,Helvetica,sans-serif"><div style="max-width:560px;margin:0 auto;padding:24px"><div style="background:#14161a;color:#fff;padding:18px 24px;letter-spacing:.2em;font-size:13px">VANTA TRANSPORTATION</div><div style="background:#fff;padding:24px"><h1 style="font-size:20px;margin:0 0 12px;color:#14161a">${escapeHtml(m.heading)}</h1><p style="color:#333;line-height:1.5">${escapeHtml(m.intro)}</p>${rows ? `<table style="border-collapse:collapse;font-size:14px;margin-top:8px">${rows}</table>` : ""}${cta}${m.footnote ? `<p style="color:#666;font-size:13px;line-height:1.5">${escapeHtml(m.footnote)}</p>` : ""}</div></div></body></html>`;
-  const text = [m.heading, "", m.intro, "", ...Object.entries(m.fields).map(([k, val]) => { const u = linkFor(k); return u && u !== safeUrl ? `${k}: ${val} (${u})` : `${k}: ${val}`; }), safeUrl && m.ctaLabel ? `\n${m.ctaLabel}: ${safeUrl}` : "", m.footnote ? `\n${m.footnote}` : ""].join("\n");
+  const html = `<!doctype html><html><body style="margin:0;background:#f3f4f6;font-family:Arial,Helvetica,sans-serif"><div style="max-width:560px;margin:0 auto;padding:24px"><div style="background:#14161a;color:#fff;padding:18px 24px;letter-spacing:.2em;font-size:13px">VANTA TRANSPORTATION</div><div style="background:#fff;padding:24px"><h1 style="font-size:20px;margin:0 0 12px;color:#14161a">${escapeHtml(m.heading)}</h1><p style="color:#333;line-height:1.5">${escapeHtml(m.intro)}</p>${(m.body ?? []).map((p) => `<p style="color:#333;line-height:1.5;white-space:pre-line">${escapeHtml(p)}</p>`).join("")}${rows ? `<table style="border-collapse:collapse;font-size:14px;margin-top:8px">${rows}</table>` : ""}${cta}${m.footnote ? `<p style="color:#666;font-size:13px;line-height:1.5">${escapeHtml(m.footnote)}</p>` : ""}</div></div></body></html>`;
+  const text = [m.heading, "", m.intro, ...(m.body ?? []).flatMap((p) => ["", p]), "", ...Object.entries(m.fields).map(([k, val]) => { const u = linkFor(k); return u && u !== safeUrl ? `${k}: ${val} (${u})` : `${k}: ${val}`; }), safeUrl && m.ctaLabel ? `\n${m.ctaLabel}: ${safeUrl}` : "", m.footnote ? `\n${m.footnote}` : ""].join("\n");
   return { html, text };
 }

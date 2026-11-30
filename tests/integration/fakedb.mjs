@@ -12,7 +12,7 @@ const REL = {
 };
 // Composite unique constraints (all columns together).
 const UNIQUE_SETS = { vehicle_tier_assignments: [["vehicle_id", "tier_id"]] };
-const UNIQUE = { customers: ["email_normalized"], bookings: ["submission_key", "reference"], quote_requests: ["submission_key", "access_token"], notification_logs: ["dedupe_key"], admin_notifications: ["dedupe_key"], stripe_events: ["id"], paypal_events: ["id"], payments: ["stripe_session_id"], booking_messages: ["dedupe_key"] };
+const UNIQUE = { customers: ["email_normalized"], bookings: ["submission_key", "reference"], quote_requests: ["submission_key", "access_token"], notification_logs: ["dedupe_key"], admin_notifications: ["dedupe_key"], stripe_events: ["id"], paypal_events: ["id"], payments: ["stripe_session_id"], booking_messages: ["dedupe_key"], fleet_applications: ["submission_token"] };
 
 // Partial unique indexes (mirrors migration 0016): at most ONE live saved-card charge attempt per booking.
 const UNIQUE_PARTIAL = { payments: [{ cols: ["booking_id"], where: (r) => r.saved_card === true && ["pending", "processing", "requires_action"].includes(r.status) }] };
@@ -89,6 +89,7 @@ class Query {
         if (this.table === "payments") { row.refunded_cents ??= 0; row.status ??= "pending"; }
         if (this.table === "quote_requests") { row.access_token ??= randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, ""); row.status ??= "new"; row.customer_response ??= "pending"; row.discount_decision ??= "pending"; }
         if (this.table === "notification_logs") { row.attempts ??= 0; }
+        if (this.table === "fleet_applications") { row.status ??= "new"; row.admin_notes ??= null; row.status_changed_at ??= null; }
         const dup = (UNIQUE[this.table] ?? []).find((c) => row[c] != null && rows.some((x) => x[c] === row[c]))
           ?? (UNIQUE_SETS[this.table] ?? []).find((cols) => rows.some((x) => cols.every((c) => x[c] === row[c])))?.join("+");
         const dupPartial = (UNIQUE_PARTIAL[this.table] ?? []).find((u) => u.where(row) && rows.some((x) => u.where(x) && u.cols.every((c) => x[c] === row[c])));
