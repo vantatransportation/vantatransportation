@@ -1,5 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
+import { SETUP_PAYMENT_METHOD_TYPES } from "./stripe-client";
 
 /**
  * Minimal Stripe client over the REST API (no SDK, so there is nothing extra to install). Server only.
@@ -55,12 +56,19 @@ export function logStripeFailure(tag: string, f: Fail, ctx: Record<string, strin
   console.error(tag, JSON.stringify({ ...ctx, code: f.code, stripe: f.diag ?? null, keys: stripeKeyModes() }));
 }
 
+/**
+ * Optional pin of the Stripe API version for requests made by this server (env STRIPE_API_VERSION, e.g. "2026-07-29.dahlia"). Unset = the account's default
+ * version, which is what the project has always used. `allowed_payment_method_types` on SetupIntents needs API version 2026-07-29.dahlia or later.
+ * Only a well-formed version string is sent; anything else is ignored.
+ */
+export const stripeApiVersion = (): string | null => { const v = process.env.STRIPE_API_VERSION?.trim() ?? ""; return /^\d{4}-\d{2}-\d{2}(\.[a-z]+)?$/.test(v) ? v : null; };
+
 async function call<T>(method: "GET" | "POST", path: string, body?: URLSearchParams, idempotencyKey?: string): Promise<{ ok: true; data: T } | Fail> {
   if (!stripeConfigured()) return { ok: false, code: "not_configured", error: "Stripe is not configured." };
   try {
     const res = await fetch(`${API}${path}`, {
       method,
-      headers: { Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`, ...(method === "POST" ? { "Content-Type": "application/x-www-form-urlencoded" } : {}), ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}) },
+      headers: { Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`, ...(method === "POST" ? { "Content-Type": "application/x-www-form-urlencoded" } : {}), ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}), ...(stripeApiVersion() ? { "Stripe-Version": stripeApiVersion()! } : {}) },
       body: method === "POST" ? body ?? new URLSearchParams() : undefined, signal: AbortSignal.timeout(20_000),
     });
     const rawBody = await res.text().catch(() => "");
@@ -98,18 +106,27 @@ export interface StripeSetupIntent {
   metadata?: Record<string, string>; last_setup_error?: { message?: string } | null; livemode?: boolean;
 }
 
+/** Written to the SetupIntent's metadata. Only SetupIntents carrying this tag were created with the card-only allowlist, so only they may be handed to the browser form. */
+export const SETUP_CONFIG_TAG = "allowed-card-v1";
+
 /**
- * The exact form body of POST /v1/setup_intents. Deliberately NO `payment_method_types`: Stripe no longer accepts it on SetupIntents (HTTP 400
- * `payment_method_types_no_longer_supported`; https://docs.stripe.com/changelog/dahlia/2026-08-26/removes-payment-method-types-parameter-from-payment-intents-setup-intents).
- * Which payment methods can be offered is managed in the Stripe Dashboard (dynamic payment methods); the browser form is limited to cards with
- * `allowedPaymentMethodTypes` (see CardSetupStep), and the server re-checks that a saved method is a card before accepting it (saved-card.ts).
+ * The exact form body of POST /v1/setup_intents.
+ *  - NO `payment_method_types`: Stripe no longer accepts it (400 `payment_method_types_no_longer_supported`).
+ *  - `allowed_payment_method_types[0]=card`: the supported allowlist (API version 2026-07-29.dahlia+). It is mutually exclusive with `automatic_payment_methods`,
+ *    `excluded_payment_method_types`, `payment_method_configuration` and `payment_method_types`, so NONE of those is sent.
+ *    It MUST match the Elements allowlist in the browser (`allowedPaymentMethodTypes`): Stripe refuses to confirm Elements that use an allowlist against a
+ *    SetupIntent created with automatic payment methods. Both come from SETUP_PAYMENT_METHOD_TYPES (stripe-client.ts).
+ *  - Reference: https://docs.stripe.com/api/setup_intents/create and
+ *    https://docs.stripe.com/changelog/dahlia/2026-07-29/allowed-payment-method-types-parameter
  */
 export function setupIntentParams(i: { customerId: string; bookingId: string }): URLSearchParams {
-  return new URLSearchParams({
+  const b = new URLSearchParams({
     customer: i.customerId,
     // Saved for later use by us, with the customer's consent (recorded on the booking). Stripe runs any authentication (SCA/3-D Secure) NOW, while the customer is present.
-    usage: "off_session", "metadata[booking_id]": i.bookingId, description: "Vanta Transportation: card saved for this booking (no charge, no hold)",
+    usage: "off_session", "metadata[booking_id]": i.bookingId, "metadata[pm_config]": SETUP_CONFIG_TAG, description: "Vanta Transportation: card saved for this booking (no charge, no hold)",
   });
+  SETUP_PAYMENT_METHOD_TYPES.forEach((t, n) => b.set(`allowed_payment_method_types[${n}]`, t));
+  return b;
 }
 
 /**

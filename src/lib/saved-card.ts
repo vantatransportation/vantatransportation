@@ -4,7 +4,7 @@ import { loadBookingSettings } from "@/lib/policies";
 import { paymentPlan } from "@/lib/payments";
 import { availableProviders } from "@/lib/payment-providers";
 import {
-  cancelPaymentIntent, createCustomer, createSavedCardCharge, createSetupIntent, detachPaymentMethod, logStripeFailure, publishableKey, retrievePaymentIntent, retrieveSetupIntent, stripeKeyModes,
+  SETUP_CONFIG_TAG, cancelPaymentIntent, createCustomer, createSavedCardCharge, createSetupIntent, detachPaymentMethod, logStripeFailure, publishableKey, retrievePaymentIntent, retrieveSetupIntent, stripeKeyModes,
   type StripePI,
 } from "@/lib/stripe";
 import { BOOKING_COLUMNS, adminAlert, chargeForBooking, flagForReview, recordPaid, syncBooking, validToken, type Row } from "@/lib/payments-core";
@@ -91,11 +91,13 @@ export async function startCardSetup(db: SupabaseClient, cred: CustomerCred, con
     customerId = set.data?.length ? made.id : ((await db.from("bookings").select("stripe_customer_id").eq("id", b.id).maybeSingle()).data?.stripe_customer_id ?? made.id);
   }
 
-  // Reuse the unfinished SetupIntent when there is one that belongs to this booking and customer.
+  // Reuse the unfinished SetupIntent when there is one that belongs to this booking and customer AND was created with the current card-only configuration
+  // (metadata pm_config). An earlier one created before this configuration (automatic payment methods, or an earlier failed attempt) cannot be confirmed by the
+  // browser's card-only Elements, so it is replaced instead of being handed back to the form.
   const prevId: string | null = b.stripe_setup_intent_id ?? null;
   if (prevId) {
     const prev = await retrieveSetupIntent(prevId);
-    if (prev.ok && prev.si.metadata?.booking_id === b.id && prev.si.customer === customerId && ["requires_payment_method", "requires_confirmation", "requires_action"].includes(prev.si.status) && prev.si.client_secret) {
+    if (prev.ok && prev.si.metadata?.booking_id === b.id && prev.si.metadata?.pm_config === SETUP_CONFIG_TAG && prev.si.customer === customerId && ["requires_payment_method", "requires_confirmation", "requires_action"].includes(prev.si.status) && prev.si.client_secret) {
       return { ok: true, clientSecret: prev.si.client_secret, publishableKey: publishableKey(), currency: String(b.currency ?? "USD").toLowerCase() };
     }
   }
@@ -113,6 +115,8 @@ export async function startCardSetup(db: SupabaseClient, cred: CustomerCred, con
     const cur = (await db.from("bookings").select("stripe_setup_intent_id").eq("id", b.id).maybeSingle()).data?.stripe_setup_intent_id;
     const same = cur ? await retrieveSetupIntent(cur) : null;
     if (same?.ok && same.si.client_secret) return { ok: true, clientSecret: same.si.client_secret, publishableKey: publishableKey(), currency: String(b.currency ?? "USD").toLowerCase() };
+    // Never hand the browser a client secret for a SetupIntent that is NOT the booking's stored one: the server would later refuse it as stale.
+    return { ok: false, status: 502, code: "stripe_error", error: "We could not open the secure card form. You have not been charged. Please try again in a moment." };
   }
   return { ok: true, clientSecret: made.si.client_secret, publishableKey: publishableKey(), currency: String(b.currency ?? "USD").toLowerCase() };
 }

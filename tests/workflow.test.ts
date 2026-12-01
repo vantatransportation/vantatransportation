@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { FakeDb } from "./integration/fakedb.mjs";
 import { signStripePayload } from "../src/lib/stripe-signature.ts";
 import { createHash } from "node:crypto";
+import { setupElementsOptions } from "../src/lib/stripe-client.ts";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 
 const db: any = new FakeDb();
@@ -27,6 +28,12 @@ const stripeMock = {
   charges: [] as { body: URLSearchParams; key: string }[], nextCharge: "succeeded" as "succeeded" | "requires_action" | "declined" | "processing" | "network", brand: "visa", last4: "4242",
   /** Simulates the customer finishing Stripe's card form: the SetupIntent succeeds and a PaymentMethod is attached to the customer. */
   completeSetup(siId: string, last4 = this.last4) { const si = this.sis.get(siId); si.status = "succeeded"; si.payment_method = { id: `pm_${++this.seq}`, customer: si.customer, card: { brand: this.brand, last4 } }; return si; },
+  /** What Stripe does when the browser confirms: Elements created WITH an allowlist cannot confirm a SetupIntent that was created without the same one. Returns Stripe's error message or null. */
+  browserConfirmError(siId: string, elementsOpts: Record<string, any>): string | null {
+    const si = this.sis.get(siId); const want = (elementsOpts.allowedPaymentMethodTypes ?? []) as string[];
+    if (want.length && JSON.stringify([...(si.allowed ?? [])].sort()) !== JSON.stringify([...want].sort())) return "Payment details were collected through Stripe Elements using allowed_payment_method_types cannot be confirmed through the API configured with automatic payment methods or payment_method_types.";
+    return null;
+  },
   reset() { this.pis.clear(); this.sis.clear(); this.idem.clear(); this.customers = 0; this.setupCreates = 0; this.detached = []; this.charges = []; this.nextCharge = "succeeded"; this.captureCalls = 0; this.cancelCalls = 0; this.captureError = null; },
 };
 const net = { tollMode: "unknown" as "unknown" | "known", emailOk: false, calls: [] as { url: string; body: any; headers: any }[], sid: 0, pp: { seq: 0, orders: new Map<string, any>(), capStatus: "COMPLETED", capAmount: null as string | null, verify: true } };
@@ -53,7 +60,16 @@ globalThis.fetch = (async (url: any, init: any) => {
   // Like the current Stripe API: payment_method_types is no longer accepted on SetupIntents or PaymentIntents.
   const gone = (f: URLSearchParams) => f.has("payment_method_types[0]") || f.has("payment_method_types") ? reply({ error: { type: "invalid_request_error", code: "payment_method_types_no_longer_supported", param: "payment_method_types", message: "The payment_method_types parameter is no longer supported. Payment methods are now managed from your Dashboard settings." } }, 400) : null;
   if (u === "https://api.stripe.com/v1/customers") return once(() => remember({ id: `cus_${++stripeMock.customers}` }));
-  if (u === "https://api.stripe.com/v1/setup_intents") return once(() => { const f = init.body as URLSearchParams; const g = gone(f); if (g) return g; stripeMock.setupCreates++; const id = `seti_${++stripeMock.seq}`; const si = { id, status: "requires_payment_method", client_secret: `${id}_secret_x`, customer: f.get("customer"), usage: f.get("usage"), metadata: { booking_id: f.get("metadata[booking_id]") } }; stripeMock.sis.set(id, si); return remember(si); });
+  if (u === "https://api.stripe.com/v1/setup_intents") return once(() => {
+    const f = init.body as URLSearchParams; const g = gone(f); if (g) return g;
+    // Like Stripe: allowed_payment_method_types is mutually exclusive with automatic_payment_methods and the other selectors.
+    if (f.has("allowed_payment_method_types[0]") && [...f.keys()].some((k) => /^(automatic_payment_methods|excluded_payment_method_types|payment_method_configuration)/.test(k))) return reply({ error: { type: "invalid_request_error", message: "allowed_payment_method_types cannot be combined with automatic_payment_methods." } }, 400);
+    stripeMock.setupCreates++; const id = `seti_${++stripeMock.seq}`;
+    const metadata: Record<string, string> = {}; for (const [k, v] of f.entries()) { const m = k.match(/^metadata\[(.+)\]$/); if (m) metadata[m[1]] = v; }
+    const allowed = [...f.entries()].filter(([k]) => k.startsWith("allowed_payment_method_types[")).map(([, v]) => v);
+    const si = { id, status: "requires_payment_method", client_secret: `${id}_secret_x`, customer: f.get("customer"), usage: f.get("usage"), metadata, allowed, payment_method_types: allowed.length ? allowed : ["card", "link", "us_bank_account"] };
+    stripeMock.sis.set(id, si); return remember(si);
+  });
   const siM = u.match(/^https:\/\/api\.stripe\.com\/v1\/setup_intents\/([^/?]+)(\?.*)?$/);
   if (siM) { const si = stripeMock.sis.get(siM[1]); return si ? reply(si) : reply({ error: { message: "No such setup_intent", code: "resource_missing" } }, 404); }
   const detM = u.match(/^https:\/\/api\.stripe\.com\/v1\/payment_methods\/([^/]+)\/detach$/);
@@ -2421,6 +2437,9 @@ test("card step: SetupIntent is created WITHOUT payment_method_types; a booking 
   const sent = net.calls.slice(calls0).filter((c) => c.url === "https://api.stripe.com/v1/setup_intents").map((c) => c.body as URLSearchParams);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].has("payment_method_types[0]"), false); assert.equal(sent[0].has("payment_method_types"), false);
+  assert.equal(sent[0].get("allowed_payment_method_types[0]"), "card"); assert.equal([...sent[0].keys()].some((k) => k.startsWith("automatic_payment_methods")), false);
+  // The browser (card-only Elements) can confirm exactly the SetupIntent the server returned.
+  assert.equal(stripeMock.browserConfirmError(b.row.stripe_setup_intent_id, setupElementsOptions("usd")), null);
   assert.equal(sent[0].get("usage"), "off_session"); assert.equal(sent[0].get("metadata[booking_id]"), b.row.id); assert.match(String(sent[0].get("customer")), /^cus_/);
   // Retries (double click, refresh, second tab) get the SAME SetupIntent: exactly one was created.
   for (let i = 0; i < 2; i++) { const r = await routes.cardSetup.POST(setupPost({ token: b.row.payment_token, consent: true })); assert.equal(r.status, 200); assert.equal((await r.json()).clientSecret, d1.clientSecret); }
@@ -2433,4 +2452,29 @@ test("card step: SetupIntent is created WITHOUT payment_method_types; a booking 
   stripeMock.sis.get(b.row.stripe_setup_intent_id).payment_method.type = "card";
   const ok = await routes.cardComplete.POST(post("/api/bookings/card/complete", { token: b.row.payment_token }));
   assert.equal(ok.status, 200); assert.equal(b.row.card_last4, "4242");
+});
+
+test("card step: a stored SetupIntent from an earlier configuration (automatic methods) is replaced, never handed to the card-only form; the new one confirms", async () => {
+  authOn(); const charges0 = stripeMock.charges.length;
+  const b = await makeBooking();
+  assert.equal((await routes.cardSetup.POST(setupPost({ token: b.row.payment_token, consent: true }))).status, 200);
+  // State left by the previous deploy: the booking points at a SetupIntent created WITHOUT the allowlist (automatic payment methods, no pm_config tag).
+  stripeMock.sis.set("seti_legacy", { id: "seti_legacy", status: "requires_payment_method", client_secret: "seti_legacy_secret_x", customer: b.row.stripe_customer_id, usage: "off_session", metadata: { booking_id: b.row.id }, allowed: [], payment_method_types: ["card", "link"] });
+  b.row.stripe_setup_intent_id = "seti_legacy";
+  assert.match(stripeMock.browserConfirmError("seti_legacy", setupElementsOptions("usd")) ?? "", /allowed_payment_method_types cannot be confirmed through the API configured with automatic payment methods/); // the reported production error
+  const made0 = stripeMock.setupCreates;
+  const r = await routes.cardSetup.POST(setupPost({ token: b.row.payment_token, consent: true }));
+  assert.equal(r.status, 200); const d = await r.json();
+  assert.notEqual(d.clientSecret, "seti_legacy_secret_x");
+  assert.equal(stripeMock.setupCreates - made0, 1);
+  const cur = b.row.stripe_setup_intent_id; assert.notEqual(cur, "seti_legacy");
+  assert.equal(d.clientSecret, stripeMock.sis.get(cur).client_secret);                 // the returned secret belongs to the SetupIntent stored on the booking
+  assert.deepEqual(stripeMock.sis.get(cur).allowed, ["card"]); assert.equal(stripeMock.sis.get(cur).metadata.pm_config, "allowed-card-v1");
+  assert.equal(stripeMock.browserConfirmError(cur, setupElementsOptions("usd")), null); // card-only Elements can confirm it
+  // Retries now reuse that one (no further SetupIntent) and the card can be saved end to end.
+  for (let i = 0; i < 2; i++) { const again = await routes.cardSetup.POST(setupPost({ token: b.row.payment_token, consent: true })); assert.equal((await again.json()).clientSecret, d.clientSecret); }
+  assert.equal(stripeMock.setupCreates - made0, 1);
+  stripeMock.completeSetup(cur); stripeMock.sis.get(cur).payment_method.type = "card";
+  const done = await routes.cardComplete.POST(post("/api/bookings/card/complete", { token: b.row.payment_token }));
+  assert.equal(done.status, 200); assert.equal(b.row.card_last4, "4242"); assert.equal(stripePayments(b.row.id).length, 0); assert.equal(stripeMock.charges.length, charges0); // saved, nothing charged
 });
