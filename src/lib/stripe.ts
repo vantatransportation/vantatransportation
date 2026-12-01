@@ -13,8 +13,46 @@ export const webhookSecret = () => process.env.STRIPE_WEBHOOK_SECRET?.trim() || 
 /** The publishable key is public by design (it can only create tokens in the browser). Read at request time so no rebuild is needed to change it. */
 export const publishableKey = () => process.env.STRIPE_PUBLISHABLE_KEY?.trim() || process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY?.trim() || "";
 
-type Fail = { ok: false; code: string; error: string; pi?: StripePI };
+/** Safe, loggable facts about a failed Stripe call. Never holds a key, a client secret, card data or the raw response body. */
+export interface StripeDiag {
+  method: string; path: string; status: number;
+  type?: string; code?: string; declineCode?: string; param?: string; message?: string;
+  requestId?: string; idempotentReplayed?: boolean; bodyWasJson: boolean;
+}
+export type Fail = { ok: false; code: string; error: string; pi?: StripePI; diag?: StripeDiag };
 type Obj = Record<string, unknown>;
+
+/** Strips anything secret-looking from text before it is logged: API keys, webhook secrets, client secrets, long digit runs (card numbers), e-mail addresses. */
+export function redact(text: unknown, max = 300): string {
+  return String(text ?? "")
+    .replace(/\b(?:sk|rk|pk|whsec)_(?:live_|test_)?[A-Za-z0-9*_]+/g, "[redacted-key]")
+    .replace(/\b(?:seti|pi)_[A-Za-z0-9]+_secret_[A-Za-z0-9]+/g, "[redacted-client-secret]")
+    .replace(/_secret_[A-Za-z0-9]+/g, "_secret_[redacted]")
+    .replace(/\b\d(?:[ -]?\d){11,18}\b/g, "[redacted-number]")
+    .replace(/[^\s@'"<>]+@[^\s@'"<>]+\.[^\s@'"<>]+/g, "[redacted-email]")
+    .slice(0, max);
+}
+
+/**
+ * What kind of keys are configured, read from their public prefixes only (sk_live_, sk_test_, rk_..., pk_live_, pk_test_). Values are never returned.
+ * A secret key and a publishable key from different modes (or different Stripe accounts) cannot work together: the SetupIntent is created by the
+ * secret key, but the browser must confirm it with the publishable key of the SAME account and mode.
+ */
+export function stripeKeyModes(): { secret: string; publishable: string; modesMatch: boolean | null; secretLooksMalformed: boolean } {
+  const rawSk = process.env.STRIPE_SECRET_KEY ?? "";
+  const sk = rawSk.trim();
+  const pk = publishableKey();
+  const mode = (k: string, prefixes: string[]) => { for (const p of prefixes) { if (k.startsWith(`${p}_live_`)) return `${p}_live`; if (k.startsWith(`${p}_test_`)) return `${p}_test`; } return k ? "unrecognised" : "missing"; };
+  const secret = mode(sk, ["sk", "rk"]); const publishable = mode(pk, ["pk"]);
+  const m = (v: string) => (v.endsWith("_live") ? "live" : v.endsWith("_test") ? "test" : null);
+  const a = m(secret), b = m(publishable);
+  return { secret, publishable, modesMatch: a && b ? a === b : null, secretLooksMalformed: rawSk !== sk || /^["']|["']$/.test(sk) || /\s/.test(sk) };
+}
+
+/** One structured log line for a failed Stripe call. Safe by construction (see StripeDiag). */
+export function logStripeFailure(tag: string, f: Fail, ctx: Record<string, string | number | boolean | null | undefined> = {}): void {
+  console.error(tag, JSON.stringify({ ...ctx, code: f.code, stripe: f.diag ?? null, keys: stripeKeyModes() }));
+}
 
 async function call<T>(method: "GET" | "POST", path: string, body?: URLSearchParams, idempotencyKey?: string): Promise<{ ok: true; data: T } | Fail> {
   if (!stripeConfigured()) return { ok: false, code: "not_configured", error: "Stripe is not configured." };
@@ -24,14 +62,22 @@ async function call<T>(method: "GET" | "POST", path: string, body?: URLSearchPar
       headers: { Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`, ...(method === "POST" ? { "Content-Type": "application/x-www-form-urlencoded" } : {}), ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}) },
       body: method === "POST" ? body ?? new URLSearchParams() : undefined, signal: AbortSignal.timeout(20_000),
     });
-    const data = (await res.json().catch(() => ({}))) as T & { id?: string; error?: { message?: string; code?: string; decline_code?: string; payment_intent?: StripePI } };
+    const rawBody = await res.text().catch(() => "");
+    let bodyWasJson = true; let parsed: unknown = {};
+    try { parsed = rawBody ? JSON.parse(rawBody) : {}; } catch { bodyWasJson = false; }
+    const data = parsed as T & { id?: string; error?: { message?: string; code?: string; decline_code?: string; type?: string; param?: string; payment_intent?: StripePI } };
     if (!res.ok || !(data as { id?: string }).id) {
-      const e = (data as { error?: { message?: string; code?: string; decline_code?: string; payment_intent?: StripePI } }).error;
-      return { ok: false, code: e?.decline_code ?? e?.code ?? `http_${res.status}`, error: e?.message ?? `Stripe returned ${res.status}`, pi: e?.payment_intent };
+      const e = data.error;
+      const diag: StripeDiag = {
+        method, path: path.split("?")[0].replace(/\/(?:cus|seti|pi|pm)_[A-Za-z0-9]+/g, "/$ID"), status: res.status, type: e?.type, code: e?.code, declineCode: e?.decline_code, param: e?.param,
+        message: e?.message ? redact(e.message) : undefined, requestId: res.headers.get("request-id") ?? undefined,
+        idempotentReplayed: res.headers.get("idempotent-replayed") === "true" || undefined, bodyWasJson,
+      };
+      return { ok: false, code: e?.decline_code ?? e?.code ?? `http_${res.status}`, error: e?.message ?? `Stripe returned ${res.status}`, pi: e?.payment_intent, diag };
     }
     return { ok: true, data };
   } catch (e) {
-    return { ok: false, code: "network", error: e instanceof Error ? e.message : "Stripe request failed" };
+    return { ok: false, code: "network", error: e instanceof Error ? e.message : "Stripe request failed", diag: { method, path: path.split("?")[0].replace(/\/(?:cus|seti|pi|pm)_[A-Za-z0-9]+/g, "/$ID"), status: 0, type: "network", message: redact(e instanceof Error ? e.message : "Stripe request failed"), bodyWasJson: false } };
   }
 }
 
@@ -48,7 +94,7 @@ export async function createCustomer(i: { email?: string; name?: string; booking
 export interface StripeSetupIntent {
   id: string; status: string; client_secret?: string; customer?: string | null; usage?: string;
   payment_method?: { id: string; customer?: string | null; card?: { brand?: string; last4?: string } } | string | null;
-  metadata?: Record<string, string>; last_setup_error?: { message?: string } | null;
+  metadata?: Record<string, string>; last_setup_error?: { message?: string } | null; livemode?: boolean;
 }
 
 export async function createSetupIntent(i: { customerId: string; bookingId: string; idempotencyKey: string }): Promise<{ ok: true; si: StripeSetupIntent } | Fail> {

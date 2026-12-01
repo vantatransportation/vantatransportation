@@ -4,7 +4,7 @@ import { loadBookingSettings } from "@/lib/policies";
 import { paymentPlan } from "@/lib/payments";
 import { availableProviders } from "@/lib/payment-providers";
 import {
-  cancelPaymentIntent, createCustomer, createSavedCardCharge, createSetupIntent, detachPaymentMethod, publishableKey, retrievePaymentIntent, retrieveSetupIntent,
+  cancelPaymentIntent, createCustomer, createSavedCardCharge, createSetupIntent, detachPaymentMethod, logStripeFailure, publishableKey, retrievePaymentIntent, retrieveSetupIntent, stripeKeyModes,
   type StripePI,
 } from "@/lib/stripe";
 import { BOOKING_COLUMNS, adminAlert, chargeForBooking, flagForReview, recordPaid, syncBooking, validToken, type Row } from "@/lib/payments-core";
@@ -86,7 +86,7 @@ export async function startCardSetup(db: SupabaseClient, cred: CustomerCred, con
   if (!customerId) {
     const { data: c } = await db.from("customers").select("name,email").eq("id", b.customer_id).maybeSingle();
     const made = await createCustomer({ email: c?.email ?? undefined, name: c?.name ?? undefined, bookingId: b.id, idempotencyKey: `cust-${b.id}` });
-    if (!made.ok) { console.error("[card] customer failed", made.code); return { ok: false, status: 502, code: "stripe_error", error: "We could not open the secure card form. You have not been charged. Please try again in a moment." }; }
+    if (!made.ok) { logStripeFailure("[card] customer failed", made, { bookingId: b.id, step: "create_customer", hasEmail: Boolean(c?.email), hasName: Boolean(c?.name) }); return { ok: false, status: 502, code: "stripe_error", error: "We could not open the secure card form. You have not been charged. Please try again in a moment." }; }
     const set = await db.from("bookings").update({ stripe_customer_id: made.id }).eq("id", b.id).is("stripe_customer_id", null).select("id");
     customerId = set.data?.length ? made.id : ((await db.from("bookings").select("stripe_customer_id").eq("id", b.id).maybeSingle()).data?.stripe_customer_id ?? made.id);
   }
@@ -100,7 +100,10 @@ export async function startCardSetup(db: SupabaseClient, cred: CustomerCred, con
     }
   }
   const made = await createSetupIntent({ customerId, bookingId: b.id, idempotencyKey: `setup-${b.id}-${prevId ?? "first"}` });
-  if (!made.ok || !made.si.client_secret) { console.error("[card] setup intent failed", made.ok ? "no client secret" : made.code); return { ok: false, status: 502, code: "stripe_error", error: "We could not open the secure card form. You have not been charged. Please try again in a moment." }; }
+  if (!made.ok) logStripeFailure("[card] setup intent failed", made, { bookingId: b.id, step: "create_setup_intent", reusedAttempt: Boolean(prevId), hadStoredCustomer: Boolean(b.stripe_customer_id), hadStoredSetupIntent: Boolean(prevId) });
+  else if (!made.si.client_secret) console.error("[card] setup intent failed", JSON.stringify({ bookingId: b.id, step: "create_setup_intent", reason: "no client secret in Stripe reply", setupIntentId: made.si.id, status: made.si.status }));
+  else { const k = stripeKeyModes(); if (typeof made.si.livemode === "boolean" && (k.publishable.endsWith("_live") || k.publishable.endsWith("_test")) && made.si.livemode !== k.publishable.endsWith("_live")) console.error("[card] key mode mismatch", JSON.stringify({ bookingId: b.id, setupIntentLivemode: made.si.livemode, keys: k })); }
+  if (!made.ok || !made.si.client_secret) { return { ok: false, status: 502, code: "stripe_error", error: "We could not open the secure card form. You have not been charged. Please try again in a moment." }; }
   const now = new Date().toISOString();
   const claim = prevId
     ? await db.from("bookings").update({ stripe_setup_intent_id: made.si.id, card_consent_at: now, card_consent_text: CARD_SAVE_CONSENT_TEXT }).eq("id", b.id).eq("stripe_setup_intent_id", prevId).select("id")
