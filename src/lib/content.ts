@@ -83,6 +83,8 @@ export const getSiteData = cache(async (): Promise<SiteData> => {
     const contentMap: Record<string, unknown> = { ...defaultSiteData.content };
     for (const row of content.data ?? []) contentMap[row.key as string] = row.value;
 
+    // Promotions are optional, so a failed read does not fall back to the defaults, but it must not be silent either.
+    if (promo.error) console.error("[site] promotions read failed; no promotion shown", { promotions: promo.error.message });
     const p = promo.error ? null : (promo.data ?? [])[0];
     return {
       source: "supabase",
