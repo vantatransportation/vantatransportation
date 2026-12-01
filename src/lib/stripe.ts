@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 
 /**
  * Minimal Stripe client over the REST API (no SDK, so there is nothing extra to install). Server only.
@@ -93,17 +94,38 @@ export async function createCustomer(i: { email?: string; name?: string; booking
 // ---------------------------------------------------------------- SetupIntent: save the card WITHOUT charging or holding anything
 export interface StripeSetupIntent {
   id: string; status: string; client_secret?: string; customer?: string | null; usage?: string;
-  payment_method?: { id: string; customer?: string | null; card?: { brand?: string; last4?: string } } | string | null;
+  payment_method?: { id: string; type?: string; customer?: string | null; card?: { brand?: string; last4?: string } } | string | null;
   metadata?: Record<string, string>; last_setup_error?: { message?: string } | null; livemode?: boolean;
 }
 
-export async function createSetupIntent(i: { customerId: string; bookingId: string; idempotencyKey: string }): Promise<{ ok: true; si: StripeSetupIntent } | Fail> {
-  const b = new URLSearchParams({
-    customer: i.customerId, "payment_method_types[0]": "card",
+/**
+ * The exact form body of POST /v1/setup_intents. Deliberately NO `payment_method_types`: Stripe no longer accepts it on SetupIntents (HTTP 400
+ * `payment_method_types_no_longer_supported`; https://docs.stripe.com/changelog/dahlia/2026-08-26/removes-payment-method-types-parameter-from-payment-intents-setup-intents).
+ * Which payment methods can be offered is managed in the Stripe Dashboard (dynamic payment methods); the browser form is limited to cards with
+ * `allowedPaymentMethodTypes` (see CardSetupStep), and the server re-checks that a saved method is a card before accepting it (saved-card.ts).
+ */
+export function setupIntentParams(i: { customerId: string; bookingId: string }): URLSearchParams {
+  return new URLSearchParams({
+    customer: i.customerId,
     // Saved for later use by us, with the customer's consent (recorded on the booking). Stripe runs any authentication (SCA/3-D Secure) NOW, while the customer is present.
     usage: "off_session", "metadata[booking_id]": i.bookingId, description: "Vanta Transportation: card saved for this booking (no charge, no hold)",
   });
-  const r = await call<StripeSetupIntent>("POST", "/setup_intents", b, i.idempotencyKey);
+}
+
+/**
+ * Stripe remembers the result of an Idempotency-Key for 24 hours and answers a reused key with the stored result (even a stored 400), or with an
+ * `idempotency_error` when the same key arrives with different parameters. So the key must change whenever the request body changes: this appends a
+ * short fingerprint of the body. A genuine retry (same body) keeps the same key and gets the same SetupIntent back; a corrected request gets a fresh key
+ * and is never answered with an earlier, failed attempt.
+ */
+export function idempotencyKeyFor(base: string, params: URLSearchParams): string {
+  const canonical = [...params.entries()].map(([k, v]) => `${k}=${v}`).sort().join("&");
+  return `${base}-${createHash("sha256").update(canonical).digest("hex").slice(0, 12)}`;
+}
+
+export async function createSetupIntent(i: { customerId: string; bookingId: string; idempotencyKey: string }): Promise<{ ok: true; si: StripeSetupIntent } | Fail> {
+  const b = setupIntentParams(i);
+  const r = await call<StripeSetupIntent>("POST", "/setup_intents", b, idempotencyKeyFor(i.idempotencyKey, b));
   return r.ok ? { ok: true, si: r.data } : r;
 }
 
@@ -149,10 +171,11 @@ export interface ChargeInput {
  * authentication, Stripe returns requires_action and the browser completes it with stripe.handleNextAction. Nothing is marked paid here:
  * the caller records a payment only from Stripe's verified result.
  */
+// No `payment_method_types`: Stripe no longer accepts it on PaymentIntents either. The saved card is named explicitly via `payment_method`, which is what is charged.
 export async function createSavedCardCharge(i: ChargeInput): Promise<{ ok: true; pi: StripePI } | Fail> {
   const b = new URLSearchParams({
     amount: String(i.amountCents), currency: i.currency.toLowerCase(), customer: i.customerId, payment_method: i.paymentMethodId,
-    "payment_method_types[0]": "card", confirm: "true", return_url: i.returnUrl, description: i.description.slice(0, 200),
+    confirm: "true", return_url: i.returnUrl, description: i.description.slice(0, 200),
     "metadata[booking_id]": i.bookingId, "metadata[payment_id]": i.paymentId, "metadata[kind]": "saved_card_charge",
   });
   const r = await call<StripePI>("POST", "/payment_intents", b, i.idempotencyKey);

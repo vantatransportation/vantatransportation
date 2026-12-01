@@ -43,10 +43,17 @@ globalThis.fetch = (async (url: any, init: any) => {
   if (u === "https://api.brevo.com/v3/smtp/email") return net.emailOk ? reply({ messageId: "<m1@brevo>" }, 201) : reply({ code: "unauthorized", message: "Key not found" }, 401);
   // ---- saved-card workflow endpoints (Idempotency-Key replays return the SAME object, like Stripe)
   const ikey = (init?.headers as Record<string, string> | undefined)?.["Idempotency-Key"];
-  const once = (mk: () => Response | Promise<Response>) => { if (ikey && stripeMock.idem.has(ikey)) return reply(stripeMock.idem.get(ikey).body, stripeMock.idem.get(ikey).status); return Promise.resolve(mk()); };
-  const remember = (body: any, status = 200) => { if (ikey) stripeMock.idem.set(ikey, { body, status }); return reply(body, status); };
+  // Like Stripe: a reused key replays the stored result; the same key with DIFFERENT parameters is an idempotency_error (a 400 with no `code`).
+  const sig = String(init?.body ?? "");
+  const once = (mk: () => Response | Promise<Response>) => {
+    if (ikey && stripeMock.idem.has(ikey)) { const h = stripeMock.idem.get(ikey); return h.sig !== sig ? reply({ error: { type: "idempotency_error", message: "Keys for idempotent requests can only be used with the same parameters they were first used with." } }, 400) : reply(h.body, h.status); }
+    return Promise.resolve(mk());
+  };
+  const remember = (body: any, status = 200) => { if (ikey) stripeMock.idem.set(ikey, { body, status, sig }); return reply(body, status); };
+  // Like the current Stripe API: payment_method_types is no longer accepted on SetupIntents or PaymentIntents.
+  const gone = (f: URLSearchParams) => f.has("payment_method_types[0]") || f.has("payment_method_types") ? reply({ error: { type: "invalid_request_error", code: "payment_method_types_no_longer_supported", param: "payment_method_types", message: "The payment_method_types parameter is no longer supported. Payment methods are now managed from your Dashboard settings." } }, 400) : null;
   if (u === "https://api.stripe.com/v1/customers") return once(() => remember({ id: `cus_${++stripeMock.customers}` }));
-  if (u === "https://api.stripe.com/v1/setup_intents") return once(() => { const f = init.body as URLSearchParams; stripeMock.setupCreates++; const id = `seti_${++stripeMock.seq}`; const si = { id, status: "requires_payment_method", client_secret: `${id}_secret_x`, customer: f.get("customer"), usage: f.get("usage"), metadata: { booking_id: f.get("metadata[booking_id]") } }; stripeMock.sis.set(id, si); return remember(si); });
+  if (u === "https://api.stripe.com/v1/setup_intents") return once(() => { const f = init.body as URLSearchParams; const g = gone(f); if (g) return g; stripeMock.setupCreates++; const id = `seti_${++stripeMock.seq}`; const si = { id, status: "requires_payment_method", client_secret: `${id}_secret_x`, customer: f.get("customer"), usage: f.get("usage"), metadata: { booking_id: f.get("metadata[booking_id]") } }; stripeMock.sis.set(id, si); return remember(si); });
   const siM = u.match(/^https:\/\/api\.stripe\.com\/v1\/setup_intents\/([^/?]+)(\?.*)?$/);
   if (siM) { const si = stripeMock.sis.get(siM[1]); return si ? reply(si) : reply({ error: { message: "No such setup_intent", code: "resource_missing" } }, 404); }
   const detM = u.match(/^https:\/\/api\.stripe\.com\/v1\/payment_methods\/([^/]+)\/detach$/);
@@ -54,6 +61,7 @@ globalThis.fetch = (async (url: any, init: any) => {
   if (u === "https://api.stripe.com/v1/payment_intents") {
     const f = init.body as URLSearchParams;
     return once(() => {
+      const g = gone(f); if (g) return g;
       stripeMock.charges.push({ body: f, key: ikey ?? "" }); // only a FRESH creation counts: an idempotent replay returns Stripe's original object
       if (stripeMock.nextCharge === "network") throw new Error("socket hang up");
       const id = `pi_${++stripeMock.seq}`;
@@ -2399,4 +2407,30 @@ test("saved card: pure stage logic and consent wording", async () => {
   assert.equal(customerStage({ ...ap, status: "confirmed", confirmed_at: "x", payment_status: "paid" }), "confirmed"); assert.equal(customerStage({ ...ap, payment_status: "review" }), "review");
   assert.equal(customerStage({ ...ap, status: "cancelled" }), "closed"); assert.equal(customerStage({ ...base, status: "rejected" }), "closed");
   assert.match(CARD_SAVE_CONSENT_TEXT, /Nothing is charged and no funds are held/); assert.match(cardChargeConsentText("$280.00"), /charge my saved card \$280\.00 now/);
+});
+
+test("card step: SetupIntent is created WITHOUT payment_method_types; a booking whose earlier attempt was rejected recovers; retries stay safe", async () => {
+  authOn();
+  const b = await makeBooking();
+  // Production state before the fix: the first attempt was rejected by Stripe and the failed result is stored under the old, parameter-independent key.
+  stripeMock.idem.set(`setup-${b.row.id}-first`, { status: 400, sig: "customer=cus_1&payment_method_types%5B0%5D=card&usage=off_session", body: { error: { type: "invalid_request_error", code: "payment_method_types_no_longer_supported", message: "The payment_method_types parameter is no longer supported." } } });
+  const calls0 = net.calls.length, made0 = stripeMock.setupCreates;
+  const r1 = await routes.cardSetup.POST(setupPost({ token: b.row.payment_token, consent: true }));
+  assert.equal(r1.status, 200); const d1 = await r1.json(); assert.equal(typeof d1.clientSecret, "string"); assert.match(d1.clientSecret, /_secret_/); assert.equal(d1.publishableKey, "pk_test_x");
+  // What was actually sent to Stripe.
+  const sent = net.calls.slice(calls0).filter((c) => c.url === "https://api.stripe.com/v1/setup_intents").map((c) => c.body as URLSearchParams);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].has("payment_method_types[0]"), false); assert.equal(sent[0].has("payment_method_types"), false);
+  assert.equal(sent[0].get("usage"), "off_session"); assert.equal(sent[0].get("metadata[booking_id]"), b.row.id); assert.match(String(sent[0].get("customer")), /^cus_/);
+  // Retries (double click, refresh, second tab) get the SAME SetupIntent: exactly one was created.
+  for (let i = 0; i < 2; i++) { const r = await routes.cardSetup.POST(setupPost({ token: b.row.payment_token, consent: true })); assert.equal(r.status, 200); assert.equal((await r.json()).clientSecret, d1.clientSecret); }
+  assert.equal(stripeMock.setupCreates - made0, 1);
+  assert.equal(b.row.stripe_setup_intent_id && stripeMock.sis.has(b.row.stripe_setup_intent_id), true);
+  // Only a card can be saved: another payment-method type (possible now that the Dashboard decides availability) is refused by the server, nothing saved.
+  stripeMock.completeSetup(b.row.stripe_setup_intent_id); stripeMock.sis.get(b.row.stripe_setup_intent_id).payment_method.type = "us_bank_account";
+  const bad = await routes.cardComplete.POST(post("/api/bookings/card/complete", { token: b.row.payment_token }));
+  assert.equal(bad.status, 409); assert.equal(b.row.card_setup_at ?? null, null);
+  stripeMock.sis.get(b.row.stripe_setup_intent_id).payment_method.type = "card";
+  const ok = await routes.cardComplete.POST(post("/api/bookings/card/complete", { token: b.row.payment_token }));
+  assert.equal(ok.status, 200); assert.equal(b.row.card_last4, "4242");
 });

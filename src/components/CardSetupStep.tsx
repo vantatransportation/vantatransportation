@@ -23,8 +23,9 @@ export default function CardSetupStep({ cred, stripeKey, currency, onSaved, subm
     loadStripeJs(stripeKey).then((stripe) => {
       if (cancelled || !box.current) return;
       stripeRef.current = stripe;
+      // `paymentMethodTypes` was removed from Stripe.js; `allowedPaymentMethodTypes` keeps this form card-only while Stripe's Dashboard settings decide availability.
       // Deferred mode: the form appears at once; the SetupIntent is created only when the customer has ticked the consent and presses the button.
-      const elements = stripe.elements({ mode: "setup", currency: currency.toLowerCase(), setupFutureUsage: "off_session", paymentMethodTypes: ["card"], appearance: { theme: "night", variables: { colorPrimary: "#c9ccd1" } } });
+      const elements = stripe.elements({ mode: "setup", currency: currency.toLowerCase(), setupFutureUsage: "off_session", allowedPaymentMethodTypes: ["card"], appearance: { theme: "night", variables: { colorPrimary: "#c9ccd1" } } });
       elementsRef.current = elements;
       el = elements.create("payment", { layout: "tabs" });
       el.mount(box.current);

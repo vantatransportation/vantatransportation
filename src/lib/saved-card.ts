@@ -137,6 +137,8 @@ export async function finalizeCardSetup(db: SupabaseClient, bookingId: string, s
   const pm = si.payment_method && typeof si.payment_method === "object" ? si.payment_method : null;
   const pmId = pm?.id ?? (typeof si.payment_method === "string" ? si.payment_method : null);
   if (!pmId || (pm && b.stripe_customer_id && pm.customer && pm.customer !== b.stripe_customer_id)) return { ok: false, status: 409, code: "mismatch", error: "We could not match that card to this booking." };
+  // Payment methods are now managed in the Stripe Dashboard, so the SetupIntent is no longer pinned to cards server-side. This workflow saves CARDS only.
+  if (pm?.type && pm.type !== "card") return { ok: false, status: 409, code: "not_a_card", error: "Only a credit or debit card can be saved for this booking. Please try again with a card." };
   const brand = pm?.card?.brand ?? null; const last4 = pm?.card?.last4 ?? null;
   const first = !b.card_setup_at;
   const now = new Date().toISOString();
