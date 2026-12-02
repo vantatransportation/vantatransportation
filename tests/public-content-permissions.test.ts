@@ -29,7 +29,8 @@ const PUBLIC_TABLES = grantedTables();
 
 // ---------------------------------------------------------------- migration: static checks
 test("0018 is the next versioned migration and follows the existing file/idempotency conventions", () => {
-  assert.equal(MIGRATIONS[MIGRATIONS.length - 1], M18_FILE, "0018 must be the newest migration");
+  assert.ok(MIGRATIONS.includes(M18_FILE), "0018 must exist"); // later migrations (0019+) may follow it: it no longer has to be the newest
+  assert.ok(MIGRATIONS.indexOf(M18_FILE) === MIGRATIONS.findIndex((f) => f.startsWith("0018_")), "0018 keeps its place in the sequence");
   assert.equal(MIGRATIONS.filter((f) => f.startsWith("0018_")).length, 1, "only one 0018");
   assert.match(m18, /^-- 0018:/, "starts with the same header comment style as 0015/0016/0017");
   assert.ok(code(m18).includes("to_regclass"), "tables that do not exist yet are skipped, not an error");

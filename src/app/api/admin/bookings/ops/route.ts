@@ -5,6 +5,7 @@ import { clean } from "@/lib/validation";
 import { loadBookingSettings } from "@/lib/policies";
 import { waitingCharge } from "@/lib/pricing/roundtrip";
 import { BUSINESS_TZ } from "@/lib/config";
+import { canAssignPartner, isUuid } from "@/lib/partners";
 
 export const runtime = "nodejs";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -16,7 +17,7 @@ const cents = (v: unknown): number | null | "bad" => {
 };
 
 /**
- * Staff-only booking operations: no-show, waiting charges, fulfilment/partner details, Meet & Greet confirmation.
+ * Staff-only booking operations: no-show, waiting charges, fulfilment (Vanta / approved partner / staff review), Meet & Greet confirmation.
  * Records who did it and never charges a payment method: it only records amounts and payment status.
  */
 export async function POST(request: Request) {
@@ -69,9 +70,33 @@ export async function POST(request: Request) {
     case "fulfilment": {
       const mode = ["vanta", "partner", "review"].includes(String(body.mode)) ? String(body.mode) : null;
       if (!mode) return json({ error: "Choose a fulfilment option." }, 422);
-      const upd = await g.db.from("bookings").update({ fulfilment_mode: mode, partner_name: clean(body.partnerName, 120) || null, requires_manual_review: mode === "review" }).eq("id", id);
+      // Which partner (if any) the booking points at now. Read separately so a database that has not had migration 0019 yet still works for Vanta / review.
+      const current = await g.db.from("bookings").select("partner_id").eq("id", id).maybeSingle();
+      const previousPartnerId = (current.data?.partner_id as string | null | undefined) ?? null;
+      const MIGRATION = "Partner assignment needs migration 0019_affiliates_partners.sql. Apply it in Supabase, then try again.";
+
+      if (mode === "partner") {
+        // Approved partner: a specific, valid partner is REQUIRED. Validated here on the server; the dropdown is only a convenience.
+        if (!isUuid(body.partnerId)) return json({ error: "Select an affiliate / partner before saving.", code: "partner_required", field: "partnerId" }, 422);
+        if (current.error) return json({ error: current.error.code === "42703" ? MIGRATION : "Could not save." }, current.error.code === "42703" ? 503 : 500);
+        const found = await g.db.from("partners").select("id,name,is_active").eq("id", body.partnerId).maybeSingle();
+        if (found.error) return json({ error: found.error.code === "42P01" ? MIGRATION : "Could not save." }, found.error.code === "42P01" ? 503 : 500);
+        if (!found.data) return json({ error: "That affiliate / partner does not exist. Reload the page and choose again.", code: "partner_not_found", field: "partnerId" }, 422);
+        // Only ACTIVE partners can be newly assigned. A booking that already has this partner may keep it after the partner is deactivated.
+        if (!canAssignPartner(found.data as { id: string; is_active: boolean }, previousPartnerId)) return json({ error: `${found.data.name} is inactive and cannot be assigned to bookings. Choose an active partner.`, code: "partner_inactive", field: "partnerId" }, 422);
+        const upd = await g.db.from("bookings").update({ fulfilment_mode: "partner", partner_id: found.data.id, partner_name: found.data.name, requires_manual_review: false }).eq("id", id).select("id");
+        if (upd.error) return json({ error: upd.error.code === "23514" ? "That partner was just deactivated. Reload the page and choose an active partner." : "Could not save." }, upd.error.code === "23514" ? 422 : 500);
+        await log("booking.fulfilment", { mode, partnerId: found.data.id, partnerName: found.data.name, previousPartnerId });
+        return json({ ok: true, partnerId: found.data.id, partnerName: found.data.name });
+      }
+
+      // Vanta / Needs staff review: no partner. Any earlier partner assignment is cleared in the same write, so the booking never
+      // claims a partner is fulfilling a ride that Vanta (or staff review) now owns. (partner_id and fulfilment_mode are also tied by a database check.)
+      const cleared = { fulfilment_mode: mode, partner_name: null, requires_manual_review: mode === "review" };
+      let upd = await g.db.from("bookings").update({ ...cleared, partner_id: null }).eq("id", id).select("id");
+      if (upd.error?.code === "42703") upd = await g.db.from("bookings").update(cleared).eq("id", id).select("id"); // migration 0019 not applied yet: behave exactly as before
       if (upd.error) return json({ error: "Could not save." }, 500);
-      await log("booking.fulfilment", { mode });
+      await log("booking.fulfilment", { mode, previousPartnerId });
       return json({ ok: true });
     }
     case "meet_greet": {

@@ -14,6 +14,10 @@ const REL = {
 const UNIQUE_SETS = { vehicle_tier_assignments: [["vehicle_id", "tier_id"]] };
 const UNIQUE = { customers: ["email_normalized"], bookings: ["submission_key", "reference"], quote_requests: ["submission_key", "access_token"], notification_logs: ["dedupe_key"], admin_notifications: ["dedupe_key"], stripe_events: ["id"], paypal_events: ["id"], payments: ["stripe_session_id"], booking_messages: ["dedupe_key"], fleet_applications: ["submission_token"] };
 
+// Case-insensitive, whitespace-collapsed unique indexes (mirrors partners_name_unique, migration 0019).
+const UNIQUE_CI = { partners: ["name"] };
+const ciKey = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+
 // Partial unique indexes (mirrors migration 0016): at most ONE live saved-card charge attempt per booking.
 const UNIQUE_PARTIAL = { payments: [{ cols: ["booking_id"], where: (r) => r.saved_card === true && ["pending", "processing", "requires_action"].includes(r.status) }] };
 
@@ -28,6 +32,16 @@ export class FakeDb {
     for (const v of this.t("vehicles")) {
       if (v.tier_id && !this.t("vehicle_tier_assignments").some((a) => a.vehicle_id === v.id && a.tier_id === v.tier_id)) this.t("vehicle_tier_assignments").push({ id: randomUUID(), vehicle_id: v.id, tier_id: v.tier_id, created_at: new Date().toISOString() });
     }
+  }
+  /** Mirrors the database rules from migration 0019: partner_id only in partner mode (check), and only ever set/changed to an ACTIVE partner (trigger). */
+  partnerRule(next, prev) {
+    if (next.partner_id == null) return null;
+    if (next.fulfilment_mode !== "partner") return { code: "23514", message: "bookings_partner_requires_partner_mode" };
+    if (!prev || prev.partner_id !== next.partner_id) {
+      const p = this.t("partners").find((x) => x.id === next.partner_id);
+      if (!p || !p.is_active) return { code: "23514", message: "Partner is not active and cannot be assigned to a booking" };
+    }
+    return null;
   }
   t(name) { return (this.tables[name] ??= []); }
   seed(name, rows) { for (const r of rows) this.t(name).push({ id: randomUUID(), created_at: new Date().toISOString(), ...r }); }
@@ -90,6 +104,11 @@ class Query {
         if (this.table === "quote_requests") { row.access_token ??= randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, ""); row.status ??= "new"; row.customer_response ??= "pending"; row.discount_decision ??= "pending"; }
         if (this.table === "notification_logs") { row.attempts ??= 0; }
         if (this.table === "fleet_applications") { row.status ??= "new"; row.admin_notes ??= null; row.status_changed_at ??= null; }
+        if (this.table === "partners") { row.is_active ??= true; row.notes ??= null; }
+        const ciDup = (UNIQUE_CI[this.table] ?? []).find((c) => rows.some((x) => ciKey(x[c]) === ciKey(row[c])));
+        if (ciDup) { error = { code: "23505", message: "duplicate " + ciDup }; result = null; break; }
+        const rule = this.table === "bookings" ? db.partnerRule(row, null) : null;
+        if (rule) { error = rule; result = null; break; }
         const dup = (UNIQUE[this.table] ?? []).find((c) => row[c] != null && rows.some((x) => x[c] === row[c]))
           ?? (UNIQUE_SETS[this.table] ?? []).find((cols) => rows.some((x) => cols.every((c) => x[c] === row[c])))?.join("+");
         const dupPartial = (UNIQUE_PARTIAL[this.table] ?? []).find((u) => u.where(row) && rows.some((x) => u.where(x) && u.cols.every((c) => x[c] === row[c])));
@@ -113,9 +132,19 @@ class Query {
         if (!ex) { const row = { created_at: new Date().toISOString(), ...raw }; rows.push(row); result.push(row); }
       }
     } else if (this.op === "update") {
-      result = match(); result.forEach((r) => Object.assign(r, this.p, { updated_at: new Date().toISOString() }));
+      result = match();
+      for (const r of result) {
+        const next = { ...r, ...this.p };
+        const ci = (UNIQUE_CI[this.table] ?? []).find((c) => rows.some((x) => x !== r && ciKey(x[c]) === ciKey(next[c])));
+        if (ci) return { data: null, error: { code: "23505", message: "duplicate " + ci }, count: null };
+        const rule = this.table === "bookings" ? db.partnerRule(next, r) : null;
+        if (rule) return { data: null, error: rule, count: null };
+      }
+      result.forEach((r) => Object.assign(r, this.p, { updated_at: new Date().toISOString() }));
     } else if (this.op === "delete") {
-      const del = match(); del.forEach((r) => rows.splice(rows.indexOf(r), 1)); result = del;
+      const del = match();
+      if (this.table === "partners" && del.some((p) => db.t("bookings").some((b) => b.partner_id === p.id))) return { data: null, error: { code: "23503", message: "partner is referenced by a booking" }, count: null };
+      del.forEach((r) => rows.splice(rows.indexOf(r), 1)); result = del;
     } else {
       result = match();
       if (this.ord) { const [c, asc] = this.ord; result = [...result].sort((a, b) => (a[c] > b[c] ? 1 : a[c] < b[c] ? -1 : 0) * (asc ? 1 : -1)); }

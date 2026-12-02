@@ -14,6 +14,7 @@ import { adminChecklist } from "@/lib/customer-stage";
 import { getHelpline } from "@/lib/helpline";
 import { loadBookingSettings } from "@/lib/policies";
 import { REGION_LABEL, type Region } from "@/lib/coverage";
+import { fulfilmentSummary, partnerOptions } from "@/lib/partners";
 
 export const metadata = { title: "Booking" };
 const UUID_RE = /^[0-9a-f-]{36}$/i;
@@ -31,6 +32,12 @@ export default async function BookingDetail({ params }: { params: Promise<{ id: 
     db.from("booking_airport_details").select("*").eq("booking_id", id),
     loadBookingSettings(db),
   ]);
+  // Partners are optional context: if the table is missing (migration 0019 not applied) the booking page still loads from the legacy partner_name.
+  const partnersQ = await db.from("partners").select("id,name,is_active").order("name");
+  const partnerRows = (partnersQ.error ? [] : (partnersQ.data ?? [])) as { id: string; name: string; is_active: boolean }[];
+  const bookingPartnerId = (b.partner_id as string | null | undefined) ?? null;
+  const bookingPartner = bookingPartnerId ? partnerRows.find((x) => x.id === bookingPartnerId) ?? null : null;
+  const fulfil = fulfilmentSummary(b, bookingPartner);
   const payments = (payQ.data ?? []) as { id: string; kind: string; provider: string; provider_ref: string | null; provider_txn_id: string | null; status: string; amount_cents: number; refunded_cents: number; currency: string; failure_reason: string | null; created_at: string; paid_at: string | null }[];
   const seats = (Array.isArray(b.child_seats) ? b.child_seats : []) as { type: string; quantity: number }[];
   const legs = (legsQ.data ?? []) as { leg_number: number; direction: string; pickup_address: string; dropoff_address: string | null; pickup_at: string; distance_miles: number | null; fare_cents: number | null }[];
@@ -127,7 +134,7 @@ export default async function BookingDetail({ params }: { params: Promise<{ id: 
         <h3>Coverage and fulfilment</h3>
         <dl className="kv">
           <dt>Service region</dt><dd>{REGION_LABEL[(b.service_region ?? "unknown") as Region]}</dd>
-          <dt>Fulfilment</dt><dd>{b.fulfilment_mode === "partner" ? `Approved partner${b.partner_name ? `: ${b.partner_name}` : ""}` : b.fulfilment_mode === "vanta" ? "Vanta" : "Needs staff review"}</dd>
+          <dt>Fulfilment</dt><dd>{fulfil.text}{fulfil.inactive && <> <span className="pill">Inactive partner</span> <small className="muted">no longer available for new bookings</small></>}{fulfil.legacy && <> <small className="muted">(typed name, not linked to a partner record)</small></>}</dd>
           {b.requires_manual_review && <><dt>Staff review</dt><dd>{b.review_reason ?? "Required"}</dd></>}
           <dt>Trip</dt><dd>{b.trip_direction === "round_trip" ? "Round trip" : "One way"}</dd>
           <dt>Policies</dt><dd>{b.policies_acknowledged_at ? `Customer confirmed they read the waiting-time and no-show policies on ${fmtDate(b.policies_acknowledged_at, BUSINESS_TZ)}` : "Not recorded (for example a quote conversion)"}</dd>
@@ -176,7 +183,7 @@ export default async function BookingDetail({ params }: { params: Promise<{ id: 
           </dl>
         </div>
       )}
-      <BookingOps id={id} status={b.status} fulfilmentMode={b.fulfilment_mode ?? "review"} partnerName={b.partner_name ?? null} hasMeetGreet={airports.some((a) => a.meet_greet_requested)} meetGreetStatus={(airports.find((a) => a.meet_greet_requested)?.meet_greet_status as string | undefined) ?? null} waitingIncluded={settings.waitingIncludedMinutes} waitingRateApproved={settings.waitingRateCents != null} />
+      <BookingOps key={`${b.fulfilment_mode}:${bookingPartnerId ?? ""}`} id={id} status={b.status} fulfilmentMode={b.fulfilment_mode ?? "review"} partnerId={bookingPartnerId} partnerName={b.partner_name ?? null} partnerOptions={partnerOptions(partnerRows, bookingPartnerId)} hasMeetGreet={airports.some((a) => a.meet_greet_requested)} meetGreetStatus={(airports.find((a) => a.meet_greet_requested)?.meet_greet_status as string | undefined) ?? null} waitingIncluded={settings.waitingIncludedMinutes} waitingRateApproved={settings.waitingRateCents != null} />
       {b.notes && <div className="panel"><h3>Customer notes</h3><p>{b.notes}</p></div>}
       <BookingConversation messages={((await db.from("booking_messages").select("id,sender_role,body,quick_reply,created_at,driver_id").eq("booking_id", id).order("created_at", { ascending: true }).limit(500)).data ?? []) as ConversationMessage[]} customerName={(b.customers as { name?: string } | null)?.name ?? "Customer"} driverNames={Object.fromEntries(driverRows.map((d) => [d.id, d.full_name]))} tz={BUSINESS_TZ} />
       <h2>Manage</h2>

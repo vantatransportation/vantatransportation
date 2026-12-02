@@ -48,3 +48,63 @@ test("wiring: admin layout injects the admin script, the scope restores the publ
   assert.equal((side.match(/storageKey=\{ADMIN_THEME_KEY\}/g) ?? []).length, 2, "desktop sidebar and mobile top bar both control the admin theme");
   assert.match(side, /compact/);
 });
+
+// ---------- Light / Dark / System across the whole admin area ----------
+import { readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { parsePref, resolveTheme } from "../src/lib/theme.ts";
+
+const walk = (dir: string): string[] => readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? walk(p) : [p]; });
+
+test("the existing switcher offers exactly Dark, Light and System and is the only theme control (no duplicate was added)", () => {
+  const toggle = readFileSync("src/components/ThemeToggle.tsx", "utf8");
+  assert.deepEqual([...toggle.matchAll(/value: "(\w+)", label: "(\w+)"/g)].map((m) => `${m[1]}:${m[2]}`), ["dark:Dark", "light:Light", "system:System"]);
+  const controls = walk("src").filter((f) => /\.tsx$/.test(f) && /role="radiogroup"[^>]*Colour theme/.test(readFileSync(f, "utf8")));
+  assert.deepEqual(controls, [join("src", "components", "ThemeToggle.tsx")], "one theme control component in the whole project");
+});
+
+test("every admin route (login and all panel pages) inherits the one admin layout that applies the admin theme", () => {
+  const pages = walk("src/app/admin").filter((f) => /page\.tsx$/.test(f));
+  assert.ok(pages.length >= 15 && pages.some((f) => f.includes("login")) && pages.some((f) => f.includes("partners")), `${pages.length} admin pages found`);
+  for (const f of pages) assert.ok(f.startsWith(join("src", "app", "admin")), f); // anything under app/admin renders inside app/admin/layout.tsx
+  const layout = readFileSync("src/app/admin/layout.tsx", "utf8");
+  assert.match(layout, /ADMIN_THEME_INIT_SCRIPT/); assert.match(layout, /<AdminThemeScope \/>/); assert.match(layout, /\{children\}/);
+  assert.match(readFileSync("src/app/admin/(panel)/layout.tsx", "utf8"), /<AdminSidebar/, "the control lives in the sidebar for every panel page");
+});
+
+test("choosing Light, Dark or System persists across navigation and reloads; System follows the device, both ways", () => {
+  const s = store();
+  for (const pref of ["light", "dark", "system"] as const) {
+    writePref(s, pref, ADMIN_THEME_KEY);
+    for (const osDark of [true, false]) {
+      // each 'route load' runs the pre-paint script against what was saved
+      const a = run(ADMIN_THEME_INIT_SCRIPT, { [ADMIN_THEME_KEY]: s.getItem(ADMIN_THEME_KEY) ?? "" }, osDark);
+      assert.equal(a["data-theme"], resolveTheme(parsePref(pref), osDark), `${pref} / OS dark=${osDark}`);
+      assert.equal(a["data-theme-pref"], pref);
+    }
+  }
+  const toggle = readFileSync("src/components/ThemeToggle.tsx", "utf8");
+  assert.match(toggle, /addEventListener\("change", onChange\)/, "System re-applies live when the device switches");
+  assert.match(toggle, /addEventListener\("storage"/, "another tab's choice is picked up");
+});
+
+test("the admin theme never leaks into the public site, and only admin code reads the admin key", () => {
+  const users = walk("src").filter((f) => /\.(ts|tsx)$/.test(f) && readFileSync(f, "utf8").includes("ADMIN_THEME_KEY")).map((f) => f.replaceAll("\\", "/")).sort();
+  assert.deepEqual(users, ["src/components/admin/AdminSidebar.tsx", "src/components/admin/AdminThemeScope.tsx", "src/lib/theme.ts"]);
+  assert.doesNotMatch(readFileSync("src/app/layout.tsx", "utf8"), /ADMIN_THEME/, "the root layout (public site) uses the public key only");
+  assert.doesNotMatch(readFileSync("src/app/(site)/layout.tsx", "utf8"), /ADMIN_THEME/);
+});
+
+test("admin screens are readable in both themes: colours come from theme tokens, never hard-coded", () => {
+  const tsx = walk("src/components/admin").concat(walk("src/app/admin")).filter((f) => f.endsWith(".tsx"));
+  for (const f of tsx) {
+    const hits = [...readFileSync(f, "utf8").matchAll(/["'`]#[0-9a-fA-F]{3,8}\b|var\(--[\w-]+,\s*#/g)].map((m) => m[0]);
+    assert.deepEqual(hits, [], `${f} hard-codes a colour (use a var(--token) so Light and Dark both work)`);
+  }
+  const css = readFileSync("src/app/admin/admin.css", "utf8");
+  const hex = new Set([...css.matchAll(/#[0-9a-fA-F]{3,8}\b/g)].map((m) => m[0].toLowerCase()));
+  assert.deepEqual([...hex], ["#fff"], "only white text on a solid red hover / on photos remains");
+  assert.doesNotMatch(readFileSync("src/components/admin/BarChart.tsx", "utf8"), /fill="#/, "chart bars follow the theme");
+  const partners = readFileSync("src/components/admin/PartnersManager.tsx", "utf8") + readFileSync("src/components/admin/BookingOps.tsx", "utf8");
+  assert.doesNotMatch(partners, /#[0-9a-fA-F]{3,6}\b|rgba?\(/, "the new partner UI uses tokens and existing classes only");
+});

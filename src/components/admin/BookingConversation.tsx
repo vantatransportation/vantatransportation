@@ -17,7 +17,7 @@ export default function BookingConversation({ messages, customerName, driverName
             const isDriver = m.sender_role === "driver";
             const who = isDriver ? `Driver${m.driver_id && driverNames[m.driver_id] ? ` · ${driverNames[m.driver_id]}` : ""}` : `Customer · ${customerName}`;
             return (
-              <li key={m.id} style={{ justifySelf: isDriver ? "start" : "end", maxWidth: "85%", padding: ".55rem .75rem", borderRadius: 10, border: "1px solid var(--line, #333)", borderLeft: isDriver ? "4px solid var(--accent, #2dd4bf)" : "1px solid var(--line, #333)", borderRight: isDriver ? undefined : "4px solid #c9a24a" }}>
+              <li key={m.id} style={{ justifySelf: isDriver ? "start" : "end", maxWidth: "85%", padding: ".55rem .75rem", borderRadius: 10, border: "1px solid var(--line)", borderLeft: isDriver ? "4px solid var(--silver)" : "1px solid var(--line)", borderRight: isDriver ? undefined : "4px solid var(--gold)" }}>
                 <p style={{ fontSize: ".8rem" }}><strong>{who}</strong> <span className="muted">· {fmtDate(m.created_at, tz)}</span>{m.quick_reply ? <span className="muted"> · quick reply</span> : null}</p>
                 <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{m.body}</p>
               </li>

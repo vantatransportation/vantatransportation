@@ -62,7 +62,7 @@ export default async function Overview() {
               return (
                 <tr key={a.paymentId}>
                   <td><Link href={`/admin/bookings/${a.bookingId}`}>{a.reference || "Open"}</Link></td>
-                  <td><strong style={urgent ? { color: "#e5484d" } : undefined}>{a.status === "authorized" ? (a.level === "expired" ? "hold expired?" : a.level === "within_24h" ? "expires within 24 h" : a.level === "within_48h" ? "expires within 48 h" : "authorized") : "needs payment"}</strong>{a.error ? <><br /><small className="muted">{a.error}</small></> : null}</td>
+                  <td><strong style={urgent ? { color: "var(--danger)" } : undefined}>{a.status === "authorized" ? (a.level === "expired" ? "hold expired?" : a.level === "within_24h" ? "expires within 24 h" : a.level === "within_48h" ? "expires within 48 h" : "authorized") : "needs payment"}</strong>{a.error ? <><br /><small className="muted">{a.error}</small></> : null}</td>
                   <td>{fmtMoney(a.amountCents)}</td><td>{a.card ?? "—"}</td>
                   <td style={{ whiteSpace: "nowrap" }}>{a.captureBefore ? fmtDate(a.captureBefore, BUSINESS_TZ) : "not reported"}</td>
                   <td>{a.customerName ?? "—"}{a.customerEmail ? <><br /><a href={`mailto:${a.customerEmail}`}>{a.customerEmail}</a></> : null}{a.customerPhone ? <><br />{a.customerPhone}</> : null}</td>

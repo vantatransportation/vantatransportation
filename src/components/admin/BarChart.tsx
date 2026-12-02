@@ -12,7 +12,7 @@ export default function BarChart({ title, data, unit = "", max, decimals = 0 }: 
           const x = pad + i * bw + bw * 0.18;
           return (
             <g key={d.label}>
-              {d.value != null && <rect x={x} y={H - h} width={bw * 0.64} height={h} rx="3" fill="#2dd4bf" />}
+              {d.value != null && <rect x={x} y={H - h} width={bw * 0.64} height={h} rx="3" style={{ fill: "var(--silver)" }} />}
               {d.value != null && <text x={x + bw * 0.32} y={H - h - 5} textAnchor="middle" fontSize="11" fill="currentColor">{fmt(d.value)}</text>}
               {d.value == null && <text x={x + bw * 0.32} y={H - 5} textAnchor="middle" fontSize="10" fill="currentColor" opacity=".6">no data</text>}
               <text x={x + bw * 0.32} y={H + 16} textAnchor="middle" fontSize="11" fill="currentColor" opacity=".8">{d.label}</text>
