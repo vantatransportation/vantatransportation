@@ -25,6 +25,10 @@ export interface StageFacts {
   payment_released_at?: string | null; payment_status?: string | null; online_amount_cents?: number | null;
   /** Status of the most recent saved-card charge attempt, if any (payments.status). */
   latest_charge_status?: string | null;
+  /** Stripe's code for that attempt's failure (payments.failure_code), for example 'authentication_required'. */
+  latest_failure_code?: string | null;
+  /** Set when the customer authorized an automatic charge at card setup (bookings.charge_consent_at). */
+  charge_consent_at?: string | null;
 }
 
 export function customerStage(f: StageFacts): CustomerStage {
@@ -37,6 +41,8 @@ export function customerStage(f: StageFacts): CustomerStage {
     if (f.online_amount_cents == null) return "no_online_payment";
     if (f.latest_charge_status === "requires_action") return "action_required";
     if (f.latest_charge_status === "processing") return "processing";
+    // A bank that needs the customer (an automatic charge cannot do 3-D Secure) is its own state: the customer completes the bank's check on their booking page.
+    if (f.latest_charge_status === "failed" && f.latest_failure_code === "authentication_required") return "action_required";
     if (f.latest_charge_status === "failed" || f.payment_status === "failed") return "payment_failed";
     return f.card_setup_at ? "approved_ready" : "approved_card_needed";
   }
@@ -67,7 +73,9 @@ export function adminChecklist(f: StageFacts & { customer_confirmed_at?: string 
   const items: AdminChecklistItem[] = [
     { key: "card", label: "Card setup completed (nothing charged, no hold)", done: Boolean(f.card_setup_at), at: f.card_setup_at ?? null, note: !f.card_setup_at && f.card_flow ? "The customer has not finished adding a card." : undefined },
     { key: "approval", label: "Admin approval", done: Boolean(f.approved_at), at: f.approved_at ?? null },
-    { key: "customer", label: "Customer confirmation received", done: Boolean(f.customer_confirmed_at), at: f.customer_confirmed_at ?? null },
+    f.charge_consent_at
+      ? { key: "customer", label: "Customer authorized the automatic charge (given at booking, before approval)", done: true, at: f.charge_consent_at }
+      : { key: "customer", label: "Customer confirmation received", done: Boolean(f.customer_confirmed_at), at: f.customer_confirmed_at ?? null },
     { key: "payment", label: "Payment successfully completed (verified by Stripe/PayPal)", done: paid, at: null, note: f.payment_status === "processing" ? "Payment processing" : f.payment_status === "requires_action" ? "Waiting for the customer to authenticate with their bank" : f.payment_status === "failed" ? "Payment failed" : undefined },
     { key: "confirmed", label: f.driver_id ? "Booking confirmed, driver assigned" : "Booking confirmed and ready for driver assignment", done: Boolean(f.confirmed_at), at: f.confirmed_at ?? null },
   ];
@@ -75,8 +83,8 @@ export function adminChecklist(f: StageFacts & { customer_confirmed_at?: string 
     stage === "closed" ? "Closed" : stage === "review" ? "Payment under review" :
     stage === "card_needed" ? "Card setup not completed" : stage === "awaiting_approval" ? (f.card_setup_at ? "Card saved: awaiting admin approval" : "Awaiting admin approval") :
     stage === "approved_card_needed" ? "Approved: customer must add a card, then confirm" : stage === "approved_ready" ? "Approved: awaiting customer confirmation" :
-    stage === "action_required" ? "Customer confirmed: waiting for bank authentication" : stage === "processing" ? "Customer confirmed: payment processing" :
-    stage === "payment_failed" ? "Payment failed: customer can retry" : stage === "no_online_payment" ? "Approved: no online amount, payment arranged directly" :
+    stage === "action_required" ? "Waiting for the customer to complete their bank's authentication" : stage === "processing" ? "Payment processing: waiting for Stripe's verified result" :
+    stage === "payment_failed" ? "Payment failed: customer can retry or use another card" : stage === "no_online_payment" ? "Approved: no online amount, payment arranged directly" :
     f.driver_id ? "Confirmed and paid: driver assigned" : "Confirmed and paid: ready for driver assignment";
   return { items, headline };
 }

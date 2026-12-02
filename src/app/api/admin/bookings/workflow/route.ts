@@ -8,16 +8,18 @@ import { AWAITING_PAYMENT_MESSAGE, AWAITING_REVIEW, DRIVER_FLOW, PAID_STATES, ca
 import { formatMoney } from "@/lib/pricing/engine";
 import { trackingUrl } from "@/lib/tracking-url";
 import { releaseAuthorization } from "@/lib/payments-server";
-import { releaseSavedCard } from "@/lib/saved-card";
+import { canAutoCharge, chargeOnApproval, hasAutoChargeConsent, releaseSavedCard, type AutoChargeResult } from "@/lib/saved-card";
+import { siteBase } from "@/lib/tracking-url";
 
 export const runtime = "nodejs";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const BOOKING_COLS = "id,reference,status,customer_id,driver_id,pickup_at,pickup_address,dropoff_address,passengers,checked_bags,carry_on_bags,payment_status,payment_token,tracking_code,confirmed_at,online_amount_cents,currency,payment_released_at,approved_at,customer_confirmed_at,card_flow,card_setup_at,card_brand,card_last4";
+const BOOKING_COLS = "id,reference,status,customer_id,driver_id,pickup_at,pickup_address,dropoff_address,passengers,checked_bags,carry_on_bags,payment_status,payment_token,tracking_code,confirmed_at,online_amount_cents,currency,payment_released_at,approved_at,customer_confirmed_at,card_flow,card_setup_at,card_brand,card_last4,charge_consent_at,charge_consent_version";
 
 /**
- * Admin-only booking workflow: approve (no charge, no driver), assign a driver (only once confirmed and paid), reassign, reject, cancel.
+ * Admin-only booking workflow: approve (charges the saved card automatically when the customer authorized it at booking; assigns no driver), retry a failed or
+ * unfinished automatic charge, assign a driver (only once confirmed and paid), reassign, reject, cancel.
  * Every state change is a conditional update ("claim"), so two admins acting at once cannot both succeed.
  * Emails are sent only after the database change succeeded and are de-duplicated per assignment.
  */
@@ -41,26 +43,47 @@ export async function POST(request: Request) {
 
   switch (body?.action) {
     case "approve": {
-      // Admin approval: records the decision and nothing else. It does NOT charge the customer, does NOT confirm the ride, assigns NO driver and
-      // sends NO payment link. The customer must still confirm (their own, separately recorded action) before the saved card is charged.
+      // Admin approval records the decision, then (only if the customer authorized it when saving the card) the server charges the saved card OFF-SESSION.
+      // Approval itself never marks anything paid or confirmed and assigns NO driver: the booking becomes paid/confirmed only when Stripe's verified result
+      // arrives (recordPaid). Without a recorded authorization (cards saved before auto-charge existed) nothing is charged and the customer confirms on their booking page.
+      // Only the request that wins the approval claim below can trigger the charge, so a repeated click or a second admin charges nothing.
       if (!canApprove(status)) return json({ error: "This booking was already reviewed." }, 409);
       if (b.card_flow && !b.card_setup_at) return json({ error: "The customer has not finished adding their card, so this booking cannot be approved yet. Nothing was charged.", code: "card_setup_incomplete" }, 409);
       const now = new Date().toISOString();
       const upd = await g.db.from("bookings").update({ status: "approved", approved_at: now, approved_by: g.admin.id, payment_released_at: now }).eq("id", id).in("status", AWAITING_REVIEW).is("approved_at", null).select("id");
       if (upd.error || !upd.data?.length) return json({ error: "This booking was just changed by someone else. Reload and try again." }, 409);
-      await history(status, "approved", "Approved by admin. The customer has not been charged and must confirm the booking first.");
-      await log("booking.approved", {});
       await releaseAuthorization(g.db, id); // an old card hold from the previous workflow is released (never captured); the customer then follows the new flow
+      const auto = hasAutoChargeConsent(b) && (await canAutoCharge(g.db, id)); // decided from stored facts BEFORE anything is charged, so the e-mail says only what is true
+      await history(status, "approved", auto ? "Approved by admin. The customer authorized the charge when saving their card, so the saved card is being charged now. Not paid or confirmed until Stripe verifies it." : "Approved by admin. The customer has not been charged and must confirm the booking first.");
+      await log("booking.approved", { autoCharge: auto });
       const cust = await customer();
       if (cust?.email) {
         const card = b.card_last4 ? `${String(b.card_brand ?? "card").toUpperCase()} ending ${b.card_last4}` : undefined;
         await notify(g.db, "booking.approved", { type: "booking", id }, {
           Reference: String(b.reference), When: when, Pickup: String(b.pickup_address ?? ""), Destination: b.dropoff_address ?? undefined,
           "Booking page": trackingUrl(b.tracking_code) ?? undefined, _trackingId: b.tracking_code ?? undefined, Total: b.online_amount_cents != null ? formatMoney(b.online_amount_cents, b.currency ?? "USD") : undefined,
-          "Card on file": card, _customerEmail: cust.email, _customerName: cust.name,
+          "Card on file": card, _autoCharge: auto ? "yes" : undefined, _customerEmail: cust.email, _customerName: cust.name,
         }, { dedupeSuffix: "approved" });
       }
-      return json({ ok: true, status: "approved" });
+      let payment: AutoChargeResult | null = null;
+      if (auto) {
+        // Approval is already saved. A problem charging must never undo it or surface as a failed approval: the outcome is reported, and the booking simply stays approved and unpaid.
+        try { payment = await chargeOnApproval(g.db, id, siteBase() ?? new URL(request.url).origin); }
+        catch (e) { console.error("[approve] automatic charge errored", e instanceof Error ? e.message : e); payment = { attempted: true, state: "processing", message: "The charge could not be confirmed just now. It will be reconciled from Stripe's events; use Retry charge to check it." }; }
+      }
+      return json({ ok: true, status: "approved", payment });
+    }
+
+    case "retry_charge": {
+      // Re-checks or re-attempts the automatic charge of an approved, unpaid booking. A live attempt is resumed with the SAME Stripe idempotency key (never a second
+      // charge); a new attempt is created only after a failed one, never when the bank needs the customer, and at most MAX_AUTO_CHARGE_ATTEMPTS times.
+      if (status !== "approved" || b.confirmed_at) return json({ error: "Only an approved booking that is not yet paid can be charged." }, 409);
+      if (!hasAutoChargeConsent(b)) return json({ error: "This customer did not authorize an automatic charge. They confirm the booking on their booking page." }, 409);
+      let payment: AutoChargeResult;
+      try { payment = await chargeOnApproval(g.db, id, siteBase() ?? new URL(request.url).origin, { retry: true }); }
+      catch (e) { console.error("[retry_charge] errored", e instanceof Error ? e.message : e); return json({ error: "Could not reach Stripe just now. Nothing was charged twice. Try again in a moment." }, 502); }
+      await log("booking.auto_charge_retried", { attempted: payment.attempted, outcome: payment.attempted ? payment.state : payment.reason });
+      return json({ ok: true, payment });
     }
 
     case "assign":

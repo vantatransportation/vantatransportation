@@ -49,9 +49,9 @@ export default async function Confirmation({ searchParams }: { searchParams: Pro
             )}
 
             <ol className="steps" style={{ gridTemplateColumns: "1fr", marginTop: "2rem" }}>
-              <li><h3>1. You save a card</h3><p>Your card is saved securely with Stripe for this booking only. Nothing is charged and no funds are held.</p></li>
-              <li><h3>2. We review and approve</h3><p>We check availability for your date, time, vehicle and location. Approval alone does not charge you or confirm the ride.</p></li>
-              <li><h3>3. You confirm</h3><p>After approval you review the total here and press Confirm Booking &amp; Authorize Charge. Only then is your saved card charged.</p></li>
+              <li><h3>1. You save a card and authorize the charge</h3><p>Your card is saved securely with Stripe for this booking only. Nothing is charged and no funds are held until we approve your booking.</p></li>
+              <li><h3>2. We review and approve</h3><p>We check availability for your date, time, vehicle and location. When we approve, your saved card is charged once for the final amount of this booking, automatically. You do not need to come back to this page.</p></li>
+              <li><h3>3. Stripe confirms the payment</h3><p>We email you a payment confirmation only after Stripe confirms the payment. If your bank declines it or asks you to verify it, we tell you and you can complete payment here or pay another way.</p></li>
               <li><h3>4. Your booking is confirmed</h3><p>Once the payment is verified your booking is confirmed, and we assign your driver and email you the details.</p></li>
             </ol>
             <p style={{ marginTop: "2rem" }}><Link href="/" className="btn btn--ghost">Back to home</Link></p>

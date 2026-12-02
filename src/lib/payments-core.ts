@@ -83,7 +83,7 @@ export function customerLines(charge: OnlineCharge, reference: string, amountCen
   ];
 }
 
-export const BOOKING_COLUMNS = "id,reference,status,driver_id,approved_at,confirmed_at,customer_confirmed_at,payment_released_at,payment_status,currency,estimated_fare_cents,amount_paid_cents,customer_id,source_quote_request_id,tier_id,tier_name,fixed_price_cents,meet_greet_selected,meet_greet_fee_cents,child_seat_fee_cents,online_amount_cents,payment_token,card_flow,stripe_customer_id,stripe_payment_method_id,card_setup_at,card_brand,card_last4";
+export const BOOKING_COLUMNS = "id,reference,status,driver_id,approved_at,confirmed_at,customer_confirmed_at,payment_released_at,payment_status,currency,estimated_fare_cents,amount_paid_cents,customer_id,source_quote_request_id,tier_id,tier_name,fixed_price_cents,meet_greet_selected,meet_greet_fee_cents,child_seat_fee_cents,online_amount_cents,payment_token,card_flow,stripe_customer_id,stripe_payment_method_id,card_setup_at,card_brand,card_last4,charge_consent_at,charge_consent_version";
 
 
 export const adminAlert = (db: SupabaseClient, bookingId: string, event: string, title: string, body: string) =>
@@ -136,13 +136,16 @@ export async function recordPaid(db: SupabaseClient, p: Row, txnId: string | nul
   if (!claim.data?.length) return; // another delivery recorded it first
   const { status } = await syncBooking(db, p.booking_id);
 
-  const { data: b } = await db.from("bookings").select("id,reference,status,customer_id,driver_id,approved_at,customer_confirmed_at,payment_released_at,confirmed_at,tracking_code,pickup_at,pickup_address,dropoff_address,online_amount_cents,amount_paid_cents,currency,tier_name,vehicles(name)").eq("id", p.booking_id).maybeSingle();
+  const { data: b } = await db.from("bookings").select("id,reference,status,customer_id,driver_id,approved_at,customer_confirmed_at,payment_released_at,confirmed_at,charge_consent_at,tracking_code,pickup_at,pickup_address,dropoff_address,online_amount_cents,amount_paid_cents,currency,tier_name,vehicles(name)").eq("id", p.booking_id).maybeSingle();
   const { data: c } = b ? await db.from("customers").select("name,email").eq("id", b.customer_id).maybeSingle() : { data: null };
   const covered = status === "paid" || status === "deposit_paid"; // the verified amount satisfies what the booking asked for online
   // A booking becomes CONFIRMED only when ALL of these hold: an admin approved it (approved_at, set by the admin route only), the customer explicitly
   // confirmed (customer_confirmed_at, set by the customer's own confirm action) and Stripe/PayPal VERIFIED the payment. A payment made through a
   // pre-existing, customer-initiated route (an old payment link, a PayPal approval) is itself the customer's explicit act, so those rows do not need the stamp.
-  const explicit = Boolean(b?.customer_confirmed_at) || p.saved_card !== true;
+  // An AUTOMATIC (off-session) charge after approval is covered by the customer's recorded authorization given at card setup (charge_consent_at, written only by the
+  // customer's own card-setup request), so it does not need the separate on-page confirmation stamp.
+  const autoAuthorized = p.off_session === true && Boolean(b?.charge_consent_at);
+  const explicit = Boolean(b?.customer_confirmed_at) || p.saved_card !== true || autoAuthorized;
   const confirmable = Boolean(b && covered && b.approved_at && explicit && isConfirmableStatus(b.status as BookingStatus));
   let confirmedNow = false;
   if (b && confirmable && !b.confirmed_at) {
@@ -166,6 +169,7 @@ export async function recordPaid(db: SupabaseClient, p: Row, txnId: string | nul
       Reference: b.reference, Pickup: String(b.pickup_address ?? ""), Stops: (stops.data ?? []).map((s: Row) => String(s.address)).join(" | ") || undefined, Destination: b.dropoff_address ?? undefined,
       When: b.pickup_at ? formatPickup(b.pickup_at, BUSINESS_TZ) : undefined, Vehicle: [veh?.name, b.tier_name].filter(Boolean).join(" · ") || undefined,
       "Amount paid": formatMoney(p.amount_cents, p.currency), "Payment status": status === "paid" ? "Paid in full" : "Deposit received",
+      "Card charged": p.card_last4 ? `${String(p.card_brand ?? "card").toUpperCase()} ending ${p.card_last4}` : undefined, _autoCharge: autoAuthorized ? "yes" : undefined,
       "Remaining online balance": status === "deposit_paid" && remaining > 0 ? formatMoney(remaining, p.currency) : undefined,
       "Vanta support phone": helpline?.display,
       _trackingId: b.tracking_code ?? undefined, _trackUrl: trackingUrl(b.tracking_code) ?? undefined,

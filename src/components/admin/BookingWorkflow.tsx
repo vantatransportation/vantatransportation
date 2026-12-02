@@ -9,6 +9,10 @@ interface Props {
   id: string; status: string; driverId: string | null; driverName: string | null; paymentReleased: boolean;
   /** Saved-card workflow facts (all recorded separately: card, admin approval, customer confirmation, verified payment). */
   checklist: { key: string; label: string; done: boolean; at: string | null; note?: string }[]; stageHeadline: string; cardFlow: boolean; cardSaved: boolean; paid: boolean;
+  /** The customer authorized an automatic charge at booking: approving charges the saved card. */
+  autoCharge: boolean;
+  /** An approved, unpaid booking whose last automatic charge is unfinished or was declined (not "bank needs the customer"): the Retry charge button shows. */
+  retryable: boolean;
   pickupAt: string; tz: string; nextSteps: string[]; confirmedAt: string | null; drivers: DriverOption[]; history: { to: string; at: string; note: string | null; actor: string }[];
 }
 const AWAITING = ["new_request", "pending_confirmation"];
@@ -35,7 +39,12 @@ export default function BookingWorkflow(p: Props) {
     setBusy("");
     if (!ok) return setMsg({ kind: "error", text: (data as { error?: string }).error ?? "That did not work. Please try again." });
     const refund = (data as { refundReviewNeeded?: boolean }).refundReviewNeeded;
-    setMsg({ kind: "ok", text: refund ? "Cancelled. A payment was received: review whether a refund applies and issue it in Stripe or PayPal yourself. Nothing was refunded automatically." : "Done." });
+    // For approve / retry the server reports what happened to the automatic charge. It is Stripe's verified result, never an assumption.
+    const pay = (data as { payment?: { attempted: boolean; state?: string; message: string } | null }).payment;
+    const text = refund ? "Cancelled. A payment was received: review whether a refund applies and issue it in Stripe or PayPal yourself. Nothing was refunded automatically."
+      : pay ? `${action === "approve" ? "Approved. " : ""}${pay.attempted ? (pay.state === "paid" ? "Payment verified by Stripe; the booking is confirmed. " : pay.state === "processing" ? "Payment submitted; not confirmed until Stripe verifies it. " : "Payment NOT completed. ") : "Nothing was charged. "}${pay.message}`
+      : "Done.";
+    setMsg({ kind: pay?.attempted && pay.state !== "paid" && pay.state !== "processing" ? "error" : "ok", text });
     router.refresh();
   }
   const reason = (label: string) => window.prompt(label)?.trim() ?? "";
@@ -48,8 +57,10 @@ export default function BookingWorkflow(p: Props) {
         {p.checklist.map((c) => <li key={c.key}>{c.done ? "✓" : "○"} {c.label}{c.at ? ` · ${new Date(c.at).toLocaleString()}` : ""}{c.note ? ` · ${c.note}` : ""}</li>)}
       </ol>
       <p className="muted">
-        {awaiting ? "Approving does NOT charge the customer, does NOT confirm the ride and assigns no driver. The customer then reviews the booking and confirms it themselves; only then is their saved card charged. The booking becomes Confirmed only after the payment provider verifies the payment, and only then can you assign a driver."
-          : p.status === "approved" ? "Approved. Waiting for the customer to confirm and for the payment to be verified. You cannot assign a driver yet."
+        {awaiting ? (p.autoCharge
+            ? "This customer authorized an automatic charge when they saved their card. Approving charges that card once for the booking's final amount (calculated on the server) and assigns no driver. A bank can decline or ask the customer to verify, and then nothing is charged and the customer is e-mailed. The booking becomes Confirmed only after Stripe verifies the payment, and only then can you assign a driver."
+            : "Approving does NOT charge the customer, does NOT confirm the ride and assigns no driver. This customer saved their card before automatic charging existed, so they review the booking and confirm it themselves; only then is their saved card charged. The booking becomes Confirmed only after the payment provider verifies the payment, and only then can you assign a driver.")
+          : p.status === "approved" ? (p.autoCharge ? "Approved. Waiting for Stripe's verified result for the automatic charge, or for the customer to complete payment on their booking page if it did not go through. You cannot assign a driver yet." : "Approved. Waiting for the customer to confirm and for the payment to be verified. You cannot assign a driver yet.")
           : p.driverName ? `Assigned driver: ${p.driverName}.` : p.status === "confirmed" ? "Confirmed and paid. Assign a driver below." : "No driver assigned."}
       </p>
       {awaiting && p.cardFlow && !p.cardSaved && <p className="notice notice--error" role="status">The customer has not finished adding a card, so this booking cannot be approved yet. Nothing has been charged.</p>}
@@ -66,12 +77,17 @@ export default function BookingWorkflow(p: Props) {
             </div>
           )}
           <div className="full" style={{ display: "flex", gap: ".75rem", flexWrap: "wrap" }}>
-            {awaiting && <button type="button" className="btn btn--primary" disabled={!!busy || (p.cardFlow && !p.cardSaved)} onClick={() => run("approve", {}, "Approve this booking? The customer is NOT charged and the ride is NOT confirmed. They will be asked to review and confirm, and only then is their saved card charged.")}>{busy === "approve" ? "Approving…" : "Approve booking"}</button>}
+            {awaiting && <button type="button" className="btn btn--primary" disabled={!!busy || (p.cardFlow && !p.cardSaved)} onClick={() => run("approve", {}, p.autoCharge ? "Approve this booking? The customer authorized this: their saved card is charged now, once, for the final amount. The ride is confirmed only after Stripe verifies the payment, and no driver is assigned yet." : "Approve this booking? The customer is NOT charged and the ride is NOT confirmed. They will be asked to review and confirm, and only then is their saved card charged.")}>{busy === "approve" ? "Approving…" : "Approve booking"}</button>}
             {canAssignFirst && <button type="button" className="btn btn--primary" disabled={!driver || !!busy} onClick={() => run("assign", { driverId: driver }, "Assign this driver? The customer is emailed the driver's details.")}>{busy === "assign" ? "Assigning…" : "Assign driver"}</button>}
             {canReassign && <button type="button" className="btn btn--primary" disabled={!driver || !!busy} onClick={() => run("reassign", { driverId: driver }, "Reassign this ride? The current driver loses access immediately and everyone is notified.")}>{busy === "reassign" ? "Reassigning…" : "Reassign driver"}</button>}
             {awaiting && <button type="button" className="btn btn--ghost" disabled={!!busy} onClick={() => { const r = reason("Reason for declining (sent to the customer):"); if (r) run("reject", { reason: r }, "Decline this request and email the customer? Their card is not charged."); }}>Decline request</button>}
           </div>
         </div>
+      )}
+      {p.retryable && (
+        <p style={{ marginTop: ".75rem" }}>
+          <button type="button" className="btn btn--ghost" disabled={!!busy} onClick={() => run("retry_charge", {}, "Check or retry the automatic charge? If an attempt is still in progress it is only re-checked with Stripe, never charged twice. A new attempt is made only after a failed one.")}>{busy === "retry_charge" ? "Checking…" : "Retry / re-check charge"}</button>
+        </p>
       )}
       {p.nextSteps.length > 0 && (
         <p style={{ marginTop: ".75rem", display: "flex", gap: ".5rem", flexWrap: "wrap", alignItems: "center" }}>

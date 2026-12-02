@@ -4,15 +4,17 @@ import { loadBookingSettings } from "@/lib/policies";
 import { paymentPlan } from "@/lib/payments";
 import { availableProviders } from "@/lib/payment-providers";
 import {
-  SETUP_CONFIG_TAG, cancelPaymentIntent, createCustomer, createSavedCardCharge, createSetupIntent, detachPaymentMethod, logStripeFailure, publishableKey, retrievePaymentIntent, retrieveSetupIntent, stripeKeyModes,
-  type StripePI,
+  SETUP_CONFIG_TAG, cancelPaymentIntent, classifyChargeFailure, createCustomer, createOffSessionCharge, createSavedCardCharge, createSetupIntent, detachPaymentMethod, logStripeFailure, publishableKey, retrievePaymentIntent, retrieveSetupIntent, stripeKeyModes,
+  type FailureKind, type StripePI,
 } from "@/lib/stripe";
 import { BOOKING_COLUMNS, adminAlert, chargeForBooking, flagForReview, recordPaid, syncBooking, validToken, type Row } from "@/lib/payments-core";
 import { PAID_STATES, AWAITING_REVIEW, awaitingCustomerConfirmation, isTerminal, type BookingStatus } from "@/lib/booking-status";
-import { CARD_SAVE_CONSENT_TEXT, CARD_CHARGE_CONSENT_VERSION, cardChargeConsentText } from "@/lib/card-consent";
+import { AUTO_CHARGE_CONSENT_VERSION, CARD_SAVE_CONSENT_TEXT, CARD_CHARGE_CONSENT_VERSION, autoChargeConsentText, cardChargeConsentText } from "@/lib/card-consent";
 import { normalizeTrackingCode } from "@/lib/tracking";
 import { formatMoney } from "@/lib/pricing/engine";
 import { sendBookingCreatedNotice } from "@/lib/booking-notices";
+import { notify } from "@/lib/notify";
+import { trackingUrl } from "@/lib/tracking-url";
 
 /**
  * Saved-card workflow (Stripe SetupIntent, then a customer-confirmed charge). The rules this file enforces:
@@ -20,8 +22,13 @@ import { sendBookingCreatedNotice } from "@/lib/booking-notices";
  *  1. SAVE: a SetupIntent saves the card for this ONE booking. No charge, no hold. Stripe.js sends the card number straight to Stripe; this server
  *     only ever sees Stripe object ids plus the brand and last four digits Stripe reports. The card counts as saved only after the SERVER has read the
  *     SetupIntent back from Stripe (never because the browser said so).
- *  2. APPROVE: an administrator approves (admin route only). That alone charges nothing and confirms nothing.
- *  3. CONFIRM: the customer explicitly confirms. Only then is a PaymentIntent created for the saved card, for the amount the SERVER calculated.
+ *  2. APPROVE: an administrator approves (admin route only). Approval itself marks nothing paid and confirms nothing.
+ *  3. CHARGE, one of two ways, both for the amount the SERVER calculated and both creating a PaymentIntent against the saved card:
+ *       a. AUTO (chargeOnApproval): only for a booking whose customer gave the versioned auto-charge authorization at card setup. The server charges the
+ *          saved card OFF-SESSION right after approval; the customer does not need to return. A decline, insufficient funds or a bank that wants
+ *          authentication is recorded, the customer is told, and the customer-present flow below recovers it. Success is never assumed.
+ *       b. CONFIRM (confirmAndCharge): the customer presses Confirm on their booking page (bookings saved before auto-charge existed, and recovery after a
+ *          failed automatic charge). This is an ON-SESSION payment, so bank authentication (3-D Secure) works.
  *  4. VERIFY: a payment becomes "paid", and the booking "confirmed", only through recordPaid(), from Stripe's verified result (its own API reply, or a
  *     signature-verified webhook). Failed, incomplete or authentication-pending payments never confirm anything.
  *  5. ONE charge: a unique database index allows a single live charge attempt per booking, Stripe idempotency keys make retries return the same result,
@@ -38,7 +45,7 @@ export function credentialFrom(body: Record<string, unknown> | null): CustomerCr
   return code ? { kind: "code", code } : null;
 }
 
-const COLS = `${BOOKING_COLUMNS},tracking_code,pickup_at,card_consent_at,stripe_setup_intent_id`;
+const COLS = `${BOOKING_COLUMNS},tracking_code,pickup_at,card_consent_at,stripe_setup_intent_id`; // BOOKING_COLUMNS includes charge_consent_at / charge_consent_version
 export async function bookingByCred(db: SupabaseClient, cred: CustomerCred): Promise<Row | null> {
   const q = db.from("bookings").select(COLS);
   const { data } = await (cred.kind === "token" ? q.eq("payment_token", cred.token) : q.eq("tracking_code", cred.code)).maybeSingle();
@@ -60,7 +67,7 @@ export type SetupStart = { ok: true; clientSecret: string; publishableKey: strin
  * SetupIntent is reused, so a refresh or a double click never produces a second one. Allowed while the booking awaits review, or after approval
  * (to replace a card that could not be charged). Charges nothing and holds nothing.
  */
-export async function startCardSetup(db: SupabaseClient, cred: CustomerCred, consent: boolean): Promise<SetupStart> {
+export async function startCardSetup(db: SupabaseClient, cred: CustomerCred, consent: boolean, autoChargeConsent = false): Promise<SetupStart> {
   const b = await bookingByCred(db, cred);
   if (!b) return NOT_FOUND;
   if (closed(b)) return { ok: false, status: 409, code: "closed", error: "This booking is no longer open. Please contact us if you have questions." };
@@ -71,6 +78,17 @@ export async function startCardSetup(db: SupabaseClient, cred: CustomerCred, con
   const settings = await loadBookingSettings(db);
   if (!stripeReady(settings)) return { ok: false, status: 503, code: "unavailable", error: "Card payment is not available right now. Your booking is saved; we will contact you about payment." };
   if (consent !== true) return { ok: false, status: 422, code: "consent_required", error: "Please tick the box to allow us to save your card for this booking." };
+
+  // The authorization the customer ticked. The wording (with THIS booking's total) is built here on the server and stored with the booking, so the record is what
+  // the server believes was shown, never browser text. Only while the booking still awaits review: a card added after approval is charged through the
+  // customer's own confirmation, never automatically. A setup WITHOUT the auto-charge box clears any earlier authorization (the latest consent act wins).
+  const awaitingNow = AWAITING_REVIEW.includes(b.status as BookingStatus);
+  const autoCharge = autoChargeConsent === true && awaitingNow;
+  const consentText = autoCharge ? autoChargeConsentText(formatMoney(b.online_amount_cents, b.currency ?? "USD")) : CARD_SAVE_CONSENT_TEXT;
+  if (awaitingNow) {
+    const rec = await db.from("bookings").update(autoCharge ? { charge_consent_at: new Date().toISOString(), charge_consent_text: consentText, charge_consent_version: AUTO_CHARGE_CONSENT_VERSION } : { charge_consent_at: null, charge_consent_text: null, charge_consent_version: null }).eq("id", b.id).select("id");
+    if (rec.error) return { ok: false, status: 500, code: "db", error: "We could not record your authorization. You have not been charged. Please try again." };
+  }
 
   // A charge waiting for the customer's bank is abandoned when they choose a different card; one that is processing must finish first.
   const { data: live } = await db.from("payments").select("id,status,stripe_payment_intent_id").eq("booking_id", b.id).eq("saved_card", true).in("status", ["processing", "requires_action"]);
@@ -108,8 +126,8 @@ export async function startCardSetup(db: SupabaseClient, cred: CustomerCred, con
   if (!made.ok || !made.si.client_secret) { return { ok: false, status: 502, code: "stripe_error", error: "We could not open the secure card form. You have not been charged. Please try again in a moment." }; }
   const now = new Date().toISOString();
   const claim = prevId
-    ? await db.from("bookings").update({ stripe_setup_intent_id: made.si.id, card_consent_at: now, card_consent_text: CARD_SAVE_CONSENT_TEXT }).eq("id", b.id).eq("stripe_setup_intent_id", prevId).select("id")
-    : await db.from("bookings").update({ stripe_setup_intent_id: made.si.id, card_consent_at: now, card_consent_text: CARD_SAVE_CONSENT_TEXT }).eq("id", b.id).is("stripe_setup_intent_id", null).select("id");
+    ? await db.from("bookings").update({ stripe_setup_intent_id: made.si.id, card_consent_at: now, card_consent_text: consentText }).eq("id", b.id).eq("stripe_setup_intent_id", prevId).select("id")
+    : await db.from("bookings").update({ stripe_setup_intent_id: made.si.id, card_consent_at: now, card_consent_text: consentText }).eq("id", b.id).is("stripe_setup_intent_id", null).select("id");
   if (!claim.data?.length) {
     // Another tab or request won: use the SetupIntent it stored, so both end up on the SAME one.
     const cur = (await db.from("bookings").select("stripe_setup_intent_id").eq("id", b.id).maybeSingle()).data?.stripe_setup_intent_id;
@@ -187,6 +205,12 @@ const DECLINE_TEXT: Record<string, string> = {
   card_declined: "Your card was declined.", processing_error: "Your bank could not process the payment.", lost_card: "Your card was declined.", stolen_card: "Your card was declined.",
 };
 const declineText = (code?: string | null) => `${(code && DECLINE_TEXT[code]) || "Your card was declined."} You have not been charged. Please try again or use a different card.`;
+const AUTH_TEXT = "Your bank needs you to verify this payment, which it cannot do without you. You have not been charged. Please open your booking page to complete it.";
+/** The customer-facing reason for a failed charge, from Stripe's code. */
+const failureText = (code?: string | null): { kind: FailureKind; text: string } => {
+  const kind = classifyChargeFailure(code, true);
+  return { kind, text: kind === "authentication_required" ? AUTH_TEXT : declineText(code) };
+};
 
 const totalLabel = (cents: number, currency: string) => formatMoney(cents, currency);
 
@@ -196,11 +220,47 @@ function piMatches(pi: StripePI, p: Row, b: Row): boolean {
     && (!b.stripe_customer_id || pi.customer === b.stripe_customer_id);
 }
 
-async function failAttempt(db: SupabaseClient, p: Row, b: Row, reason: string, piId?: string | null): Promise<Fail> {
-  const upd = await db.from("payments").update({ status: "failed", failure_reason: reason.slice(0, 300), last_error: reason.slice(0, 300), ...(piId ? { stripe_payment_intent_id: piId } : {}) }).eq("id", p.id).is("paid_at", null).in("status", ["processing", "requires_action"]).select("id");
-  await syncBooking(db, b.id);
-  if (upd.data?.length) await adminAlert(db, b.id, "payment.failed", "Card payment failed", "The customer's saved card could not be charged. The booking stays approved and NOT confirmed or paid; the customer can retry or use another card.");
-  return { ok: false, status: 402, code: "payment_failed", error: reason };
+const LIVE = ["processing", "requires_action"];
+
+/** Tells the customer, once per payment, that an AUTOMATIC charge did not go through and what to do. Never claims the charge succeeded or will. */
+async function sendPaymentNeedsAttention(db: SupabaseClient, p: Row, bookingId: string, kind: FailureKind, reason: string) {
+  const { data: b } = await db.from("bookings").select("id,reference,tracking_code,pickup_at,customer_id,currency,online_amount_cents,card_brand,card_last4").eq("id", bookingId).maybeSingle();
+  if (!b) return;
+  const { data: c } = await db.from("customers").select("name,email").eq("id", b.customer_id).maybeSingle();
+  if (!c?.email) return;
+  await notify(db, "payment.needs_attention", { type: "booking", id: b.id }, {
+    Reference: String(b.reference), Amount: formatMoney(p.amount_cents, p.currency), "Card": b.card_last4 ? `${String(b.card_brand ?? "card").toUpperCase()} ending ${b.card_last4}` : undefined,
+    "What happened": reason, _kind: kind, _trackingId: b.tracking_code ?? undefined, "Booking page": trackingUrl(b.tracking_code) ?? undefined,
+    _customerEmail: c.email, _customerName: c.name ?? undefined,
+  }, { dedupeSuffix: p.id }); // one e-mail per payment attempt, even if the webhook and the request both report the failure
+}
+
+/**
+ * Records a FAILED charge attempt. Conditional on the attempt still being live and unpaid, so a late, duplicate or out-of-order report (the request AND the
+ * webhook both report the same failure) changes nothing the second time and can never undo a payment that succeeded. Only the report that wins the update
+ * alerts the admin and, for an automatic (off-session) charge, e-mails the customer. Returns true when this call recorded the failure.
+ */
+async function markFailed(db: SupabaseClient, p: Row, bookingId: string, reason: string, code: string | null, piId: string | null, o: { notifyCustomer?: boolean } = {}): Promise<boolean> {
+  const { kind } = failureText(code);
+  const upd = await db.from("payments").update({ status: "failed", failure_reason: reason.slice(0, 300), last_error: reason.slice(0, 300), failure_code: code ? String(code).slice(0, 80) : null, ...(piId ? { stripe_payment_intent_id: piId } : {}) }).eq("id", p.id).is("paid_at", null).in("status", LIVE).select("id");
+  await syncBooking(db, bookingId);
+  if (!upd.data?.length) return false;
+  const auto = p.off_session === true;
+  await adminAlert(db, bookingId, "payment.failed", auto ? "Automatic card charge failed" : "Card payment failed", auto
+    ? `The automatic charge after approval did not go through (${kind === "authentication_required" ? "the bank needs the customer to authenticate" : "declined"}). The booking stays approved and NOT confirmed or paid. The customer was e-mailed to complete payment on their booking page.`
+    : "The customer's saved card could not be charged. The booking stays approved and NOT confirmed or paid; the customer can retry or use another card.");
+  if (auto) {
+    if (piId) await cancelPaymentIntent(piId); // a failed off-session PaymentIntent is never reused: recovery creates a fresh, customer-present one
+    if (o.notifyCustomer !== false) await sendPaymentNeedsAttention(db, p, bookingId, kind, reason);
+  }
+  return true;
+}
+
+async function failAttempt(db: SupabaseClient, p: Row, b: Row, code: string | null | undefined, piId?: string | null): Promise<Fail> {
+  const { kind, text } = failureText(code);
+  await markFailed(db, p, b.id, text, code ?? null, piId ?? null);
+  // `authentication_required` is reported only for an automatic charge: a customer-present payment hands the bank's check to the browser instead of failing.
+  return { ok: false, status: 402, code: kind === "authentication_required" && p.off_session === true ? "authentication_required" : "payment_failed", error: text };
 }
 
 /** Turns a Stripe PaymentIntent into an outcome and the matching stored state. Never marks anything paid except through recordPaid() on a verified success. */
@@ -225,7 +285,7 @@ async function applyIntent(db: SupabaseClient, p: Row, b: Row, pi: StripePI): Pr
       return { ok: true, state: "processing", message: "Your payment is processing. This page updates when your bank confirms it. Please do not pay again." };
     case "requires_payment_method":
     case "canceled":
-      return failAttempt(db, p, b, declineText(pi.last_payment_error?.decline_code ?? pi.last_payment_error?.code), pi.id);
+      return failAttempt(db, p, b, pi.last_payment_error?.decline_code ?? pi.last_payment_error?.code ?? null, pi.id);
     default:
       return { ok: true, state: "processing", message: "Your payment is being checked. Please refresh this page in a moment." };
   }
@@ -243,17 +303,19 @@ async function resumeAttempt(db: SupabaseClient, b: Row, p: Row, siteUrl: string
 }
 
 async function submitCharge(db: SupabaseClient, b: Row, p: Row, siteUrl: string): Promise<ChargeOutcome> {
-  const res = await createSavedCardCharge({
+  const input = {
     amountCents: p.amount_cents, currency: p.currency, customerId: b.stripe_customer_id, paymentMethodId: b.stripe_payment_method_id, bookingId: b.id, paymentId: p.id,
     returnUrl: `${siteUrl}/book/confirmation?t=${encodeURIComponent(String(b.payment_token))}&charge=return`, description: `Vanta Transportation booking ${b.reference}`, idempotencyKey: `charge-${p.id}`,
-  });
+  };
+  // The attempt remembers HOW it was made (payments.off_session), so a retry after a dropped connection repeats the SAME request with the SAME idempotency key
+  // (Stripe then returns the original result: never a second charge) instead of switching to a differently-shaped request, which Stripe would reject.
+  const res = p.off_session === true ? await createOffSessionCharge({ ...input, consentVersion: String(b.charge_consent_version ?? AUTO_CHARGE_CONSENT_VERSION) }) : await createSavedCardCharge(input);
   if (!res.ok) {
     if (res.pi && res.pi.status === "requires_action") return applyIntent(db, p, b, res.pi);
     // Only a real card/payment error is a failure. A dropped connection, a Stripe outage, a rate limit or an idempotency-key collision (a concurrent request is
     // already creating this very charge) says nothing about the card: the attempt stays live, and a retry with the SAME key returns Stripe's original result.
-    const isCardFailure = Boolean(res.pi) || /declin|card|expired|cvc|cvv|funds|incorrect|invalid_(number|expiry)|authentication_required|processing_error/i.test(res.code);
-    if (!isCardFailure) return { ok: true, state: "processing", message: "We could not confirm the result with Stripe just now. You have not been charged twice; please refresh this page in a moment." };
-    return failAttempt(db, p, b, declineText(res.code), res.pi?.id ?? null);
+    if (classifyChargeFailure(res.code, Boolean(res.pi)) === "unknown") return { ok: true, state: "processing", message: "We could not confirm the result with Stripe just now. You have not been charged twice; please refresh this page in a moment." };
+    return failAttempt(db, p, b, res.code, res.pi?.id ?? null);
   }
   return applyIntent(db, p, b, res.pi);
 }
@@ -320,6 +382,103 @@ export async function finalizeCharge(db: SupabaseClient, cred: CustomerCred, sit
   return { ok: false, status: 409, code: "no_payment", error: "There is no payment in progress for this booking." };
 }
 
+// ================================================================ AUTOMATIC CHARGE AFTER ADMIN APPROVAL (off-session)
+
+/** Automatic attempts allowed per booking. A bank that declined twice will not change its mind; the customer is asked to pay another way instead of the card being hammered. */
+export const MAX_AUTO_CHARGE_ATTEMPTS = 3;
+
+/** A booking carries the customer's recorded, versioned authorization to be charged automatically on approval. Bookings saved before the wording existed never do. */
+export const hasAutoChargeConsent = (b: Row): boolean => Boolean(b.charge_consent_at) && b.charge_consent_version === AUTO_CHARGE_CONSENT_VERSION;
+
+export type AutoChargeSkip = "closed" | "already_paid" | "not_approved" | "no_consent" | "unavailable" | "no_card" | "no_amount" | "nothing_due" | "exhausted" | "needs_customer" | "already_attempted";
+export type AutoChargeResult =
+  | { attempted: false; reason: AutoChargeSkip; message: string }
+  | { attempted: true; state: "paid" | "processing" | "declined" | "authentication_required" | "review"; message: string };
+
+type Pre = { ok: true; b: Row; charge: Awaited<ReturnType<typeof chargeForBooking>> & { ok: true }; amountCents: number; kind: string } | { ok: false; reason: AutoChargeSkip; message: string };
+
+/**
+ * Can this booking be charged automatically RIGHT NOW? Everything is read from the database and recalculated on the server (the amount is the booking's
+ * configured tier price plus selected add-ons plus the frozen trip estimate, via chargeForBooking; the browser supplies no amount). Pure checks, no money moves.
+ */
+async function autoChargePreflight(db: SupabaseClient, bookingId: string): Promise<Pre> {
+  const { data: b } = await db.from("bookings").select(COLS).eq("id", bookingId).maybeSingle();
+  const no = (reason: AutoChargeSkip, message: string): Pre => ({ ok: false, reason, message });
+  if (!b) return no("not_approved", "Booking not found.");
+  if (closed(b)) return no("closed", "This booking is closed.");
+  if (b.confirmed_at || PAID_STATES.includes(String(b.payment_status))) return no("already_paid", "This booking is already paid.");
+  if (!awaitingCustomerConfirmation(b as never)) return no("not_approved", "An administrator must approve this booking first.");
+  if (!hasAutoChargeConsent(b)) return no("no_consent", "This customer did not authorize an automatic charge when saving their card, so they confirm the booking themselves on their booking page.");
+  const settings = await loadBookingSettings(db);
+  if (!availableProviders(settings).includes("stripe")) return no("unavailable", "Card payment is switched off, so nothing was charged. The customer can confirm on their booking page when it is back on.");
+  if (!b.stripe_customer_id || !b.stripe_payment_method_id || !b.card_setup_at) return no("no_card", "No saved card is on file for this booking.");
+  const c = await chargeForBooking(db, b);
+  if (!c.ok) return no("no_amount", c.error);
+  const plan = paymentPlan({ ...settings.payment, mode: "full" }, c.charge.totalCents, b.amount_paid_cents ?? 0); // the COMPLETE final amount, whatever the deposit setting says
+  if (!plan) return no("nothing_due", "There is nothing to pay online for this booking.");
+  return { ok: true, b, charge: c, amountCents: plan.amountCents, kind: plan.kind };
+}
+
+/** Would approval charge this booking automatically? (Used to word the approval e-mail truthfully before anything is charged.) */
+export async function canAutoCharge(db: SupabaseClient, bookingId: string): Promise<boolean> {
+  return (await autoChargePreflight(db, bookingId)).ok;
+}
+
+const fromOutcome = (r: ChargeOutcome): AutoChargeResult => {
+  if (r.ok) {
+    if (r.state === "paid") return { attempted: true, state: "paid", message: "Stripe confirmed the payment. The booking is confirmed." };
+    if (r.state === "requires_action") return { attempted: true, state: "authentication_required", message: "The customer's bank needs them to verify the payment. They were told to open their booking page." };
+    return { attempted: true, state: "processing", message: r.message };
+  }
+  if (r.code === "authentication_required") return { attempted: true, state: "authentication_required", message: "The customer's bank needs them to verify the payment, so it was not charged automatically. They were e-mailed to complete it on their booking page." };
+  if (r.code === "payment_failed") return { attempted: true, state: "declined", message: "The card was declined. Nothing was charged. The customer was e-mailed to retry or use another card." };
+  return { attempted: true, state: "review", message: r.error };
+};
+
+/**
+ * Charges the saved card OFF-SESSION for an APPROVED booking. Called by the admin route after the approval itself was recorded (and by the admin retry).
+ * What makes it safe to call twice, or from two places at once:
+ *  - the booking must still be approved, unpaid and carry the customer's recorded authorization;
+ *  - one payment row per attempt, and the database allows only ONE live saved-card attempt per booking (unique partial index), so a second concurrent call joins
+ *    the first one instead of creating another;
+ *  - the Stripe request carries the idempotency key `charge-<payment id>`, so repeating it after a dropped connection returns Stripe's original result;
+ *  - an attempt whose outcome is unknown stays "processing" and is resumed (same key) rather than replaced;
+ *  - the approval route calls this once, only for the request that won the approval claim; a repeat (retry) is a separate, deliberate admin action
+ *    that never creates a new attempt while one is live, only after a failed one, and at most MAX_AUTO_CHARGE_ATTEMPTS times.
+ * Nothing here marks anything paid: only Stripe's verified result does, through recordPaid().
+ */
+export async function chargeOnApproval(db: SupabaseClient, bookingId: string, siteUrl: string, opts: { retry?: boolean } = {}): Promise<AutoChargeResult> {
+  const pre = await autoChargePreflight(db, bookingId);
+  if (!pre.ok) return { attempted: false, reason: pre.reason, message: pre.message };
+  const { b, charge: c, amountCents, kind } = pre;
+  const { data: rows } = await db.from("payments").select("*").eq("booking_id", b.id).eq("saved_card", true).order("created_at", { ascending: false });
+  const all = (rows ?? []) as Row[];
+  const live = all.find((r) => LIVE.includes(r.status));
+  if (live) return fromOutcome(await resumeAttempt(db, b, live, siteUrl)); // the same attempt, the same Stripe idempotency key
+  const auto = all.filter((r) => r.off_session === true);
+  if (!opts.retry && auto.length > 0) return { attempted: false, reason: "already_attempted", message: "An automatic charge was already attempted for this booking." };
+  if (all[0] && all[0].status === "failed" && all[0].failure_code === "authentication_required") return { attempted: false, reason: "needs_customer", message: "The bank needs the customer to verify the payment, so another automatic attempt would fail. Ask them to open their booking page." };
+  if (auto.length >= MAX_AUTO_CHARGE_ATTEMPTS) return { attempted: false, reason: "exhausted", message: `The card was declined ${auto.length} times. Ask the customer to use another card or PayPal on their booking page.` };
+
+  const currency = b.currency ?? "USD";
+  const ins = await db.from("payments").insert({
+    booking_id: b.id, provider: "stripe", amount_cents: amountCents, currency, kind, status: "processing", saved_card: true, off_session: true, manual_capture: false, stripe_payment_method_id: b.stripe_payment_method_id,
+    card_brand: b.card_brand ?? null, card_last4: b.card_last4 ?? null,
+    tier_id: c.charge.tierId, tier_name: c.charge.tierName, fixed_price_cents: c.charge.fixedPriceCents, meet_greet_cents: c.charge.meetGreetCents,
+    other_addons_cents: c.charge.addonsCents, estimated_trip_fare_cents: c.charge.tripEstimateCents,
+  }).select("*").single();
+  if (ins.error || !ins.data) {
+    if (ins.error?.code === "23505") { // a concurrent request already created the single live attempt: join it, never add a second
+      const { data: again } = await db.from("payments").select("*").eq("booking_id", b.id).eq("saved_card", true).in("status", LIVE).order("created_at", { ascending: false }).limit(1).maybeSingle();
+      if (again) return fromOutcome(await resumeAttempt(db, b, again, siteUrl));
+    }
+    return { attempted: false, reason: "no_amount", message: "The payment could not be started. Nothing was charged." };
+  }
+  await db.from("activity_logs").insert({ action: "booking.auto_charge_started", entity_type: "booking", entity_id: b.id, meta: { paymentId: ins.data.id, amountCents, consentVersion: b.charge_consent_version, card: b.card_last4 ?? null, attempt: auto.length + 1, label: totalLabel(amountCents, currency) } });
+  await syncBooking(db, b.id);
+  return fromOutcome(await submitCharge(db, b, ins.data, siteUrl));
+}
+
 // ================================================================ cleanup when a booking is declined or cancelled
 
 /** Best effort: removes an unused saved card from Stripe when the booking is declined or cancelled uncharged. Never touches money. */
@@ -343,7 +502,6 @@ async function paymentFor(db: SupabaseClient, o: Row): Promise<Row | null> {
   return null;
 }
 
-const LIVE = ["processing", "requires_action"];
 
 /**
  * Handles verified Stripe events about a saved card or a charge of one. Returns true when the event was ours (so the legacy handlers skip it).
@@ -381,10 +539,11 @@ export async function onSavedCardEvent(db: SupabaseClient, type: string, o: Row)
       return true;
     case "payment_intent.payment_failed":
     case "payment_intent.canceled": {
-      const reason = type === "payment_intent.canceled" ? "The payment was cancelled." : declineText(o.last_payment_error?.decline_code ?? o.last_payment_error?.code);
-      const upd = await db.from("payments").update({ status: "failed", failure_reason: reason, last_error: reason, stripe_payment_intent_id: String(o.id) }).eq("id", p.id).is("paid_at", null).in("status", LIVE).select("id");
-      await syncBooking(db, bookingId);
-      if (upd.data?.length) await adminAlert(db, bookingId, "payment.failed", "Card payment failed", "The customer's saved card could not be charged. The booking stays approved and NOT confirmed or paid; the customer can retry or use another card.");
+      // Same conditional recording as the request path (markFailed): the first report wins, a duplicate or late one changes nothing, and a payment that already
+      // succeeded can never be undone. A cancellation (for example Vanta cancelling a failed attempt) never e-mails the customer.
+      const canceled = type === "payment_intent.canceled";
+      const code: string | null = o.last_payment_error?.decline_code ?? o.last_payment_error?.code ?? null;
+      await markFailed(db, p, bookingId, canceled ? "The payment was cancelled." : failureText(code).text, canceled ? null : code, String(o.id), { notifyCustomer: !canceled });
       return true;
     }
   }

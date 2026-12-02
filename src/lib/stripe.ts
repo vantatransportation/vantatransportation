@@ -199,6 +199,35 @@ export async function createSavedCardCharge(i: ChargeInput): Promise<{ ok: true;
   return r.ok ? { ok: true, pi: r.data } : r;
 }
 
+/**
+ * Charges the saved card for the booking total WITHOUT the customer present (admin approval triggers this on the server).
+ * Parameters are the documented off-session set: customer + payment_method + confirm=true + off_session=true. Like the on-session call it sends NO
+ * `payment_method_types` (no longer accepted by Stripe) and no deprecated parameter. It sends no `receipt_email`, so Stripe sends no second receipt:
+ * the customer's payment confirmation is our own e-mail, sent only after Stripe verifies the payment.
+ *
+ * Off-session outcomes (Stripe): success -> status `succeeded`; a decline or a bank that needs the customer (SCA / 3-D Secure) -> HTTP 402 carrying the
+ * PaymentIntent (status `requires_payment_method`, last_payment_error.code `authentication_required` for the latter). Nothing is marked paid here:
+ * the caller records a payment only from Stripe's verified result (see saved-card.ts).
+ */
+export async function createOffSessionCharge(i: ChargeInput & { consentVersion: string }): Promise<{ ok: true; pi: StripePI } | Fail> {
+  const b = new URLSearchParams({
+    amount: String(i.amountCents), currency: i.currency.toLowerCase(), customer: i.customerId, payment_method: i.paymentMethodId,
+    confirm: "true", off_session: "true", return_url: i.returnUrl, description: i.description.slice(0, 200),
+    "metadata[booking_id]": i.bookingId, "metadata[payment_id]": i.paymentId, "metadata[kind]": "saved_card_off_session_charge", "metadata[consent_version]": i.consentVersion,
+  });
+  const r = await call<StripePI>("POST", "/payment_intents", b, i.idempotencyKey);
+  return r.ok ? { ok: true, pi: r.data } : r;
+}
+
+/** What Stripe's error code means for the customer: the bank needs them (authentication), the card was declined, or we simply do not know yet (network, outage, key reuse). */
+export type FailureKind = "authentication_required" | "declined" | "unknown";
+export function classifyChargeFailure(code: string | null | undefined, hasPaymentIntent: boolean): FailureKind {
+  const c = String(code ?? "");
+  if (c === "authentication_required" || c === "authentication_not_handled" || c === "payment_intent_authentication_failure") return "authentication_required";
+  if (hasPaymentIntent || /declin|card|expired|cvc|cvv|funds|incorrect|invalid_(number|expiry)|processing_error|insufficient/i.test(c)) return "declined";
+  return "unknown"; // a dropped connection, a Stripe outage, a rate limit or an idempotency-key collision says nothing about the card
+}
+
 /** Releases an uncaptured hold (legacy "authorize now" bookings only). Best effort; the caller records the outcome. */
 export async function cancelPaymentIntent(id: string): Promise<boolean> {
   const r = await call<Obj>("POST", `/payment_intents/${encodeURIComponent(id)}/cancel`, new URLSearchParams({ cancellation_reason: "requested_by_customer" }), `cancel-${id}`);

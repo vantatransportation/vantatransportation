@@ -3,7 +3,7 @@
  * phone numbers, passenger instructions and emergency contacts (staff open the admin record for those).
  */
 export type NotifyEvent =
-  | "booking.created" | "lead.created" | "quote.created" | "quote.responded" | "quote.revised_sent" | "booking.status_changed" | "payment.paid"
+  | "booking.created" | "lead.created" | "quote.created" | "quote.responded" | "quote.revised_sent" | "booking.status_changed" | "payment.paid" | "payment.needs_attention"
   | "booking.approved" | "booking.confirmed" | "booking.driver_assigned" | "booking.reassigned" | "booking.rescheduled" | "booking.rejected" | "driver.assigned" | "driver.unassigned"
   | "fleet.applied" | "fleet.accepted" | "fleet.rejected";
 
@@ -116,13 +116,34 @@ function buildNotificationBase(event: NotifyEvent, d: Data): BuiltNotification {
           { audience: "business", subject: `Payment received ${v(d, "Reference")}`, heading: "Payment received", intro: d.Confirmed === "No" ? "The payment provider verified a payment, but this booking was not confirmed automatically (for example it was cancelled or declined in the meantime). Review it now. Nothing was refunded automatically." : "The payment provider verified this payment, so the booking is now confirmed and the customer has been sent a confirmation email.", fields: pick(d, ["Reference", "Payment provider", "Amount paid", "Payment type", "Tier", "Fixed tier price", "Trip estimate (internal)", "Meet & Greet", "Child car seats", "Payment status"]), ctaLabel: "Open booking", ctaUrl: d._adminUrl },
         ],
       };
+    case "payment.needs_attention": {
+      // An AUTOMATIC charge after approval did not go through. Says only what is true: it did not complete, nothing was charged, the booking is not confirmed yet,
+      // and how to finish. It never claims the charge will succeed. The booking page is the customer's own private page (their tracking link).
+      const ctaUrl = d["Booking page"];
+      const auth = d._kind === "authentication_required";
+      return {
+        admin: null, // the admin in-app alert is written where the failure is recorded (saved-card.ts), once per attempt
+        emails: d._customerEmail ? [{
+          audience: "customer", to: customerTo(d), subject: `Action needed: payment for your Vanta booking (${v(d, "Reference")})`, heading: "Your payment needs your attention",
+          intro: auth
+            ? "Your booking was approved, but your bank needs you to verify the payment and cannot do that without you, so we could not complete it automatically. You have not been charged and your booking is not confirmed yet. Please open your booking page to complete the verification."
+            : "Your booking was approved, but your card issuer did not accept the payment, so we could not complete it. You have not been charged and your booking is not confirmed yet. Please open your booking page to try again or use a different card.",
+          fields: pick(withTracking(d), ["Reference", "Tracking ID", "Amount", "Card", "What happened"]),
+          footnote: "Keep your tracking ID private: anyone who has it can open this booking. We never ask you to pay through a link in an email. If you need help, contact Vanta support.",
+          ...(ctaUrl ? { ctaLabel: "Open your booking", ctaUrl } : {}),
+        }] : [],
+      };
+    }
     case "booking.confirmed":
       return {
         admin: null,
         emails: d._customerEmail ? [{
           audience: "customer", to: customerTo(d), subject: `Your Vanta booking is confirmed (${v(d, "Reference")})`, heading: "Your booking is confirmed",
-          intro: "Thank you. You confirmed your booking, your payment was received and verified, and your booking is now confirmed. We will email you your driver's details as soon as a driver is assigned. You can follow your ride with the tracking ID below.",
-          fields: pick(withTracking(d), ["Reference", "Tracking ID", "Driver", "Driver vehicle", "License plate", "Pickup", "Stops", "Destination", "When", "Vehicle", "Tier", "Amount paid", "Payment status", "Remaining online balance", "Vanta support phone"]),
+          // Sent only after Stripe/PayPal VERIFIED the payment (see recordPaid). The automatic-charge wording says exactly what happened: approved, then charged as authorized.
+          intro: d._autoCharge
+            ? "Thank you. Your booking was approved, your saved card was charged the amount below as you authorized when you booked, and Stripe has confirmed the payment, so your booking is now confirmed. We will email you your driver's details as soon as a driver is assigned. You can follow your ride with the tracking ID below."
+            : "Thank you. You confirmed your booking, your payment was received and verified, and your booking is now confirmed. We will email you your driver's details as soon as a driver is assigned. You can follow your ride with the tracking ID below.",
+          fields: pick(withTracking(d), ["Reference", "Tracking ID", "Driver", "Driver vehicle", "License plate", "Pickup", "Stops", "Destination", "When", "Vehicle", "Tier", "Amount paid", "Card charged", "Payment status", "Remaining online balance", "Vanta support phone"]),
           footnote: "Keep your tracking ID private: anyone who has it can see this booking's progress. For help with your ride, call Vanta support. We do not share driver or customer phone numbers; you can message your driver from the tracking page.",
           ...(d._trackUrl ? { ctaLabel: "Track your ride", ctaUrl: d._trackUrl } : {}),
         }] : [],
@@ -133,11 +154,13 @@ function buildNotificationBase(event: NotifyEvent, d: Data): BuiltNotification {
       return {
         admin: null,
         emails: d._customerEmail ? [{
-          audience: "customer", to: customerTo(d), subject: `Your Vanta booking is approved: please confirm (${v(d, "Reference")})`, heading: "Your booking is approved",
-          intro: "Good news: your booking has been approved. Nothing has been charged yet. Open your booking page to review the details and the total, then choose Confirm Booking & Authorize Charge. Your saved card is charged only when you confirm, and your booking is confirmed once that payment is verified.",
+          audience: "customer", to: customerTo(d), subject: d._autoCharge ? `Your Vanta booking is approved (${v(d, "Reference")})` : `Your Vanta booking is approved: please confirm (${v(d, "Reference")})`, heading: "Your booking is approved",
+          intro: d._autoCharge
+            ? "Good news: your booking has been approved. As you authorized when you booked, we are now charging your saved card once for the final amount of this booking, including any add-ons you selected. You do not need to do anything. We will email you a payment confirmation once Stripe confirms the payment. If your bank declines the charge or needs you to verify it, we will tell you straight away, and your booking is not confirmed until the payment is confirmed."
+            : "Good news: your booking has been approved. Nothing has been charged yet. Open your booking page to review the details and the total, then choose Confirm Booking & Authorize Charge. Your saved card is charged only when you confirm, and your booking is confirmed once that payment is verified.",
           fields: pick(withTracking(d), ["Reference", "Tracking ID", "When", "Pickup", "Destination", "Total", "Card on file"]),
           footnote: "Keep your tracking ID private: anyone who has it can open this booking. We never ask you to pay through a link in an email.",
-          ...(ctaUrl ? { ctaLabel: "Review and confirm your booking", ctaUrl } : {}),
+          ...(ctaUrl ? { ctaLabel: d._autoCharge ? "View your booking" : "Review and confirm your booking", ctaUrl } : {}),
         }] : [],
       };
     }

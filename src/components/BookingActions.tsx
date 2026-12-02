@@ -13,9 +13,10 @@ const cardLabel = (c: TripView["card"]) => (c ? `${(c.brand ?? "Card").toUpperCa
 
 /**
  * What the customer can DO about their booking right now, driven by the server-derived stage:
- *  - save a card (nothing charged, nothing held),
- *  - after admin approval: review the total and press "Confirm Booking & Authorize Charge" (their explicit consent),
- *  - finish their bank's authentication, or retry / use another card after a decline.
+ *  - save a card and, in the same step, authorize ONE automatic charge for this booking once Vanta approves it (nothing charged, nothing held until then),
+ *  - after admin approval: nothing to do when the authorization was given (the server charges the saved card); otherwise (cards saved before automatic
+ *    charging existed) review the total and press "Confirm Booking & Authorize Charge",
+ *  - recover a payment: finish their bank's authentication, or retry / use another card after a decline.
  * Every button calls a server endpoint that re-checks approval, the card and the amount. This component never sends or decides an amount.
  */
 export default function BookingActions({ cred, trip, onRefresh }: { cred: ClientCredential; trip: TripView; onRefresh: () => void }) {
@@ -62,8 +63,8 @@ export default function BookingActions({ cred, trip, onRefresh }: { cred: Client
       return (
         <section className="panel" aria-label="Save your card" style={{ marginTop: "1rem" }}>
           <h3>Step 2: Save your card to complete your request</h3>
-          <p className="muted">Your trip is saved. Add a card so we can process your request. <strong>No charge is made and no funds are held now.</strong> If we approve your booking you will be asked to confirm it; only then is the saved card charged{total ? ` the total (${total})` : ""}.</p>
-          {trip.cardAvailable ? <CardSetupStep cred={cred} stripeKey={key} currency={c?.currency ?? "USD"} onSaved={saved} /> : <p className="notice">Card payment is not available right now. Your request is saved; we will contact you about payment.</p>}
+          <p className="muted">Your trip is saved. Add a card so we can process your request. <strong>No charge is made and no funds are held until Vanta approves your booking.</strong> When it is approved, your saved card is charged once for the final amount of the booking{total ? ` (${total})` : ""}, automatically: you do not need to come back to this page. This is a one-time charge for this booking, not a subscription.</p>
+          {trip.cardAvailable ? <CardSetupStep cred={cred} stripeKey={key} currency={c?.currency ?? "USD"} onSaved={saved} totalLabel={total || undefined} /> : <p className="notice">Card payment is not available right now. Your request is saved; we will contact you about payment.</p>}
           {alert}
         </section>
       );
@@ -71,7 +72,9 @@ export default function BookingActions({ cred, trip, onRefresh }: { cred: Client
       return (
         <section className="panel" aria-label="Awaiting approval" style={{ marginTop: "1rem" }}>
           <h3>Booking Request Received: Awaiting Admin Approval</h3>
-          <p className="muted">No payment has been taken and no funds are on hold.{trip.card ? ` Your ${cardLabel(trip.card)} is saved securely for this booking.` : ""} We review your request; when it is approved you will be asked here to review and confirm it before your card is charged. This is a request, not yet a confirmed booking.</p>
+          <p className="muted">No payment has been taken and no funds are on hold.{trip.card ? ` Your ${cardLabel(trip.card)} is saved securely for this booking.` : ""} {trip.autoCharge
+            ? `We review your request. When it is approved, the card you saved is charged automatically for the final amount${total ? ` (${total})` : ""} as you authorized, and we email you a payment confirmation once Stripe confirms the payment. A bank can decline a charge or ask you to verify it; if that happens we will tell you and you can complete payment here. This is a request, not yet a confirmed booking.`
+            : "We review your request; when it is approved you will be asked here to review and confirm it before your card is charged. This is a request, not yet a confirmed booking."}</p>
         </section>
       );
     case "approved_card_needed":
@@ -81,7 +84,7 @@ export default function BookingActions({ cred, trip, onRefresh }: { cred: Client
       return (
         <section className="panel" aria-label="Confirm your booking" style={{ marginTop: "1rem" }}>
           <h3>{trip.stage === "payment_failed" ? "Your payment did not go through" : "Your booking is approved: please confirm"}</h3>
-          <p className="muted">{trip.stage === "payment_failed" ? "You have not been charged. Try again, or use a different card." : "Nothing has been charged yet. Review the details and total above, then confirm. Your saved card is charged only when you press the button."}</p>
+          <p className="muted">{trip.stage === "payment_failed" ? (trip.autoCharge ? "Your booking is approved, but the payment did not go through when we charged your saved card. You have not been charged. Try again, or use a different card." : "You have not been charged. Try again, or use a different card.") : "Nothing has been charged yet. Review the details and total above, then confirm. Your saved card is charged only when you press the button."}</p>
           {hasCard && !swap && trip.canConfirm && (
             <>
               <p>Card on file: <strong>{cardLabel(trip.card)}</strong> <button type="button" className="linkbtn" onClick={() => setSwap(true)}>Use a different card</button></p>
@@ -89,7 +92,7 @@ export default function BookingActions({ cred, trip, onRefresh }: { cred: Client
               <p style={{ marginTop: "1rem" }}><button type="button" className="btn btn--primary" onClick={confirm} disabled={busy}>{busy ? "Confirming…" : `Confirm Booking & Authorize Charge${total ? ` (${total})` : ""}`}</button></p>
             </>
           )}
-          {(!hasCard || swap) && trip.canAddCard && <CardSetupStep cred={cred} stripeKey={key} currency={c?.currency ?? "USD"} onSaved={saved} submitLabel={swap ? "Save this card instead" : "Save my card"} />}
+          {(!hasCard || swap) && trip.canAddCard && <CardSetupStep cred={cred} stripeKey={key} currency={c?.currency ?? "USD"} onSaved={saved} submitLabel={swap ? "Save this card instead" : "Save my card"} autoCharge={false} />}
           {!trip.cardAvailable && <p className="notice">Card payment is not available right now. Please contact us.</p>}
           {trip.payable && cred.kind === "token" && <p className="muted" style={{ marginTop: "1rem" }}>Prefer PayPal? <Link href={`/pay/${cred.token}`} style={{ textDecoration: "underline" }}>Confirm and pay with PayPal instead</Link>.</p>}
           {alert}
@@ -100,7 +103,7 @@ export default function BookingActions({ cred, trip, onRefresh }: { cred: Client
       return (
         <section className="panel" aria-label="Bank authentication" style={{ marginTop: "1rem" }}>
           <h3>Your bank needs you to authenticate the payment</h3>
-          <p className="muted">Your booking is not confirmed and you have not been charged yet. Complete your bank&apos;s check to finish. Nothing is charged twice.</p>
+          <p className="muted">{trip.autoCharge ? "Your booking is approved, but your bank needs you to verify the payment, so we could not charge your saved card automatically. " : ""}Your booking is not confirmed and you have not been charged yet. Complete your bank&apos;s check to finish. Nothing is charged twice.</p>
           <p><button type="button" className="btn btn--primary" onClick={confirm} disabled={busy}>{busy ? "Opening your bank…" : "Complete authentication"}</button></p>
           <label className="choice"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /><span>{cardChargeConsentText(total || "the total shown")}</span></label>
           {alert}
@@ -110,7 +113,7 @@ export default function BookingActions({ cred, trip, onRefresh }: { cred: Client
       return (
         <section className="panel" aria-label="Payment processing" style={{ marginTop: "1rem" }}>
           <h3>Payment processing</h3>
-          <p className="muted">Your payment was submitted and we are waiting for Stripe to verify it. Your booking is confirmed once it is. Please do not pay again.</p>
+          <p className="muted">{trip.autoCharge ? "Your booking is approved and we have charged your saved card as you authorized. " : "Your payment was submitted. "}We are waiting for Stripe to verify it. Your booking is confirmed, and we email you a payment confirmation, once it is. Please do not pay again.</p>
           <p><button type="button" className="btn btn--ghost" onClick={async () => { const f = await postJson("/api/bookings/confirm/finalize", credBody(cred)); show(f); }}>Check status</button></p>
           {alert}
         </section>

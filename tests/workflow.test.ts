@@ -25,7 +25,7 @@ const stripeMock = {
   pis: new Map<string, any>(), captureCalls: 0, cancelCalls: 0, captureError: null as null | { code: string; message: string },
   // saved-card workflow (Customers, SetupIntents, charges of a saved card)
   sis: new Map<string, any>(), idem: new Map<string, any>(), seq: 0, customers: 0, setupCreates: 0, detached: [] as string[],
-  charges: [] as { body: URLSearchParams; key: string }[], nextCharge: "succeeded" as "succeeded" | "requires_action" | "declined" | "processing" | "network", brand: "visa", last4: "4242",
+  charges: [] as { body: URLSearchParams; key: string }[], nextCharge: "succeeded" as "succeeded" | "requires_action" | "declined" | "processing" | "network" | "auth_required", brand: "visa", last4: "4242",
   /** Simulates the customer finishing Stripe's card form: the SetupIntent succeeds and a PaymentMethod is attached to the customer. */
   completeSetup(siId: string, last4 = this.last4) { const si = this.sis.get(siId); si.status = "succeeded"; si.payment_method = { id: `pm_${++this.seq}`, customer: si.customer, card: { brand: this.brand, last4 } }; return si; },
   /** What Stripe does when the browser confirms: Elements created WITH an allowlist cannot confirm a SetupIntent that was created without the same one. Returns Stripe's error message or null. */
@@ -81,9 +81,13 @@ globalThis.fetch = (async (url: any, init: any) => {
       stripeMock.charges.push({ body: f, key: ikey ?? "" }); // only a FRESH creation counts: an idempotent replay returns Stripe's original object
       if (stripeMock.nextCharge === "network") throw new Error("socket hang up");
       const id = `pi_${++stripeMock.seq}`;
-      const base = { id, amount: Number(f.get("amount")), currency: f.get("currency"), customer: f.get("customer"), payment_method: f.get("payment_method"), metadata: { booking_id: f.get("metadata[booking_id]"), payment_id: f.get("metadata[payment_id]") }, client_secret: `${id}_secret_y`, amount_received: 0 };
+      const md: Record<string, string> = {}; for (const [k, v] of f.entries()) { const m = k.match(/^metadata\[(.+)\]$/); if (m) md[m[1]] = v; }
+      const base = { id, amount: Number(f.get("amount")), currency: f.get("currency"), customer: f.get("customer"), payment_method: f.get("payment_method"), metadata: md, client_secret: `${id}_secret_y`, amount_received: 0 };
+      const offSession = f.get("off_session") === "true";
+      // Like Stripe: a bank that needs the customer (SCA) cannot be satisfied off-session. The call fails with `authentication_required` and the intent goes back to requires_payment_method.
+      if (stripeMock.nextCharge === "auth_required" && offSession) { const pi = { ...base, status: "requires_payment_method", last_payment_error: { code: "authentication_required", decline_code: "authentication_required" } }; stripeMock.pis.set(id, pi); return remember({ error: { type: "card_error", code: "authentication_required", message: "This payment requires authentication to proceed.", payment_intent: pi } }, 402); }
       if (stripeMock.nextCharge === "declined") { const pi = { ...base, status: "requires_payment_method", last_payment_error: { code: "card_declined", decline_code: "insufficient_funds" } }; stripeMock.pis.set(id, pi); return remember({ error: { code: "card_declined", decline_code: "insufficient_funds", message: "Your card has insufficient funds.", payment_intent: pi } }, 402); }
-      const status = stripeMock.nextCharge;
+      const status = stripeMock.nextCharge === "auth_required" ? "requires_action" : stripeMock.nextCharge; // on-session, the bank's check is handed to the browser
       const pi = { ...base, status, amount_received: status === "succeeded" ? base.amount : 0 };
       stripeMock.pis.set(id, pi); return remember(pi);
     });
@@ -93,7 +97,7 @@ globalThis.fetch = (async (url: any, init: any) => {
     const pi = stripeMock.pis.get(piM[1]);
     if (!pi) return reply({ error: { message: "No such payment_intent", code: "resource_missing" } }, 404);
     if (!piM[2]) return reply(pi);
-    if (piM[2] === "/cancel") { stripeMock.cancelCalls++; if (pi.status === "requires_capture") { pi.status = "canceled"; pi.cancellation_reason = "requested_by_customer"; } return reply(pi); }
+    if (piM[2] === "/cancel") { stripeMock.cancelCalls++; if (pi.status === "requires_payment_method") { pi.status = "canceled"; pi.cancellation_reason = "requested_by_customer"; } if (pi.status === "requires_capture") { pi.status = "canceled"; pi.cancellation_reason = "requested_by_customer"; } return reply(pi); }
     stripeMock.captureCalls++;
     if (stripeMock.captureError) return reply({ error: stripeMock.captureError }, 402);
     if (pi.status !== "requires_capture") return reply({ error: { code: "payment_intent_unexpected_state", message: `This PaymentIntent could not be captured because it has a status of ${pi.status}.` } }, 400);
@@ -2477,4 +2481,242 @@ test("card step: a stored SetupIntent from an earlier configuration (automatic m
   stripeMock.completeSetup(cur); stripeMock.sis.get(cur).payment_method.type = "card";
   const done = await routes.cardComplete.POST(post("/api/bookings/card/complete", { token: b.row.payment_token }));
   assert.equal(done.status, 200); assert.equal(b.row.card_last4, "4242"); assert.equal(stripePayments(b.row.id).length, 0); assert.equal(stripeMock.charges.length, charges0); // saved, nothing charged
+});
+
+
+// =====================================================================================================================================
+// AUTO-CHARGE ON ADMIN APPROVAL: the customer authorizes ONE charge at card setup; approval then charges the saved card OFF-SESSION on the server.
+// Mocks only: these prove the application logic against a Stripe mock that behaves like Stripe, NOT that live payments work.
+// =====================================================================================================================================
+const saveCardAuto = async (b: { row: any }) => {
+  const token = b.row.payment_token;
+  const s = await routes.cardSetup.POST(post("/api/bookings/card/setup", { token, consent: true, autoChargeConsent: true }));
+  if (s.status !== 200) return { setup: s, complete: null };
+  stripeMock.completeSetup(b.row.stripe_setup_intent_id);
+  return { setup: s, complete: await routes.cardComplete.POST(post("/api/bookings/card/complete", { token })) };
+};
+/** A booking whose customer saved a card AND gave the auto-charge authorization. */
+const SA = async (extra: Record<string, unknown> = {}, tripOver: Record<string, unknown> = {}) => { authOn(); net.emailOk = true; stripeMock.nextCharge = "succeeded"; const b = await makeBooking(extra, tripOver); await saveCardAuto(b); return b; };
+const approveAuto = (b: { row: any }) => wf(b.row.id, { action: "approve" });
+const retryCharge = (b: { row: any }) => wf(b.row.id, { action: "retry_charge" });
+const emailsTo = (b: { row: any }, needle: string) => brevoTo("ann@example.com").filter((c) => String(c.body.subject).includes(needle) && JSON.stringify(c.body).includes(b.row.reference));
+const attempts = (b: { row: any }) => db.t("payments").filter((x: any) => x.booking_id === b.row.id);
+const autoPiEvent = (type: string, p: any, over: Record<string, unknown> = {}) => ({
+  id: `evt_${++ev}`, type, data: { object: { object: "payment_intent", id: p.stripe_payment_intent_id, amount: p.amount_cents, amount_received: p.amount_cents, currency: "usd", customer: stripeMock.pis.get(p.stripe_payment_intent_id)?.customer, metadata: { booking_id: p.booking_id, payment_id: p.id }, ...over } },
+});
+const alerts = (b: { row: any }, event: string) => db.t("admin_notifications").filter((n: any) => n.event === event && n.entity_id === b.row.id).length;
+
+test("auto-charge consent: required, recorded on the server with the booking's own total and the terms; a setup without it never enables automatic charging", async () => {
+  authOn();
+  const { formatMoney } = await import("../src/lib/pricing/engine.ts");
+  const b = await makeBooking(); const total = b.row.online_amount_cents;
+  const noBox = await routes.cardSetup.POST(post("/api/bookings/card/setup", { token: b.row.payment_token, autoChargeConsent: true }));
+  assert.equal(noBox.status, 422); assert.equal(b.row.charge_consent_at ?? null, null);                  // the box must be ticked
+  await saveCardAuto(b);
+  assert.equal(b.row.charge_consent_version, "auto-charge-v1"); assert.ok(b.row.charge_consent_at);
+  const t = String(b.row.charge_consent_text);
+  assert.ok(t.includes(formatMoney(total, "USD")), "the wording names THIS booking's total");
+  assert.match(t, /once, for the final|charge it once for the final/); assert.match(t, /add-ons I selected \(such as Meet & Greet or child seats\)/); assert.match(t, /without me needing to return to the website/);
+  assert.match(t, /one-time charge for this booking, not a subscription/); assert.match(t, /Nothing is charged now and no funds are held until Vanta approves/);
+  assert.match(t, /declines the charge or needs me to verify it/); assert.match(t, /Terms of Service, including the cancellation, change and refund terms, apply/);
+  assert.equal(b.row.card_consent_text, t);                                                              // the same wording is recorded as the consent to save the card
+  // A later setup WITHOUT the auto-charge box (an old page) clears the authorization: the latest consent act wins.
+  await routes.cardSetup.POST(post("/api/bookings/card/setup", { token: b.row.payment_token, consent: true }));
+  assert.equal(b.row.charge_consent_at ?? null, null); assert.equal(b.row.charge_consent_version ?? null, null);
+  // A card added AFTER approval never carries the authorization: it is charged only when the customer confirms.
+  const c = await SC(); await approve(c);
+  await routes.cardSetup.POST(post("/api/bookings/card/setup", { token: c.row.payment_token, consent: true, autoChargeConsent: true }));
+  assert.equal(c.row.charge_consent_at ?? null, null);
+});
+
+test("admin approval charges the saved card off-session for the server-calculated total; paid and confirmed only on Stripe's verified result; ONE confirmation e-mail", async () => {
+  const b = await SA(); const total = b.row.online_amount_cents; const driver = aDriver();
+  assert.equal(attempts(b).length, 0); assert.equal(b.row.payment_status, "card_saved");               // nothing charged before approval
+  const from = stripeMock.charges.length; stripeMock.nextCharge = "succeeded";
+  const r = await approveAuto(b); const d = await r.json();                                              // NO customer action anywhere in this test
+  assert.equal(r.status, 200); assert.equal(d.status, "approved"); assert.equal(d.payment.attempted, true); assert.equal(d.payment.state, "paid");
+  const calls = stripeMock.charges.slice(from); assert.equal(calls.length, 1);
+  const f = calls[0].body;
+  assert.equal(f.get("off_session"), "true"); assert.equal(f.get("confirm"), "true"); assert.equal(f.get("amount"), String(total)); assert.equal(f.get("currency"), "usd");
+  assert.equal(f.get("customer"), b.row.stripe_customer_id); assert.equal(f.get("payment_method"), b.row.stripe_payment_method_id);
+  assert.equal(f.get("metadata[booking_id]"), b.row.id); assert.equal(f.get("metadata[kind]"), "saved_card_off_session_charge"); assert.equal(f.get("metadata[consent_version]"), "auto-charge-v1");
+  assert.ok(![...f.keys()].some((k) => /^payment_method_types/.test(k)), "no deprecated payment_method_types"); assert.equal(f.has("receipt_email"), false, "no Stripe receipt: the confirmation e-mail is ours, after verification");
+  const p = attempts(b)[0];
+  assert.equal(calls[0].key, `charge-${p.id}`);
+  assert.deepEqual([p.status, p.off_session, p.saved_card, p.amount_cents, p.kind, p.provider], ["paid", true, true, total, "full", "stripe"]);
+  assert.equal(b.row.status, "confirmed"); assert.equal(b.row.payment_status, "paid"); assert.equal(b.row.amount_paid_cents, total); assert.ok(b.row.confirmed_at); assert.ok(b.row.approved_at);
+  assert.equal(b.row.customer_confirmed_at ?? null, null);                                               // never forged: the authorization was given at booking
+  assert.equal(b.row.driver_id ?? null, null);                                                           // approval assigns no driver
+  const ap = emailsTo(b, "is approved"); assert.equal(ap.length, 1);
+  const apHtml = JSON.stringify(ap[0].body);
+  assert.match(apHtml, /charging your saved card/); assert.ok(!/Confirm Booking (&|&amp;) Authorize Charge/.test(apHtml)); assert.ok(!apHtml.includes("/pay/"));
+  assert.ok(!/payment (was|has been) (received|confirmed)|has charged/i.test(apHtml), "the approval e-mail never claims the payment succeeded");
+  const conf = emailsTo(b, "is confirmed"); assert.equal(conf.length, 1);
+  const html = JSON.stringify(conf[0].body);
+  assert.match(html, /Stripe has confirmed the payment/); assert.match(html, /ending 4242/); assert.ok(html.includes(`$${(total / 100).toFixed(2)}`) || html.includes((total / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })));
+  assert.equal(db.t("notification_logs").filter((l: any) => l.event === "booking.confirmed" && l.entity_id === b.row.id && l.audience !== "business").length <= 1, true);
+  // The verified webhook for the same payment (and its retry) changes nothing and sends nothing more.
+  const ok = autoPiEvent("payment_intent.succeeded", p);
+  assert.equal((await routes.webhook.POST(hook(ok))).status, 200); assert.equal((await (await routes.webhook.POST(hook(ok))).json()).result, "duplicate");
+  await routes.webhook.POST(hook(autoPiEvent("payment_intent.succeeded", p)));
+  assert.equal(emailsTo(b, "is confirmed").length, 1); assert.equal(attempts(b).length, 1); assert.equal(b.row.amount_paid_cents, total);
+  assert.equal((await assignDriver(b, driver.id)).status, 200);                                          // only now can a driver be assigned
+});
+
+test("approval alone never marks a booking paid: while Stripe has not confirmed there is no paid status and no confirmation e-mail; only the verified, signed webhook completes it, once", async () => {
+  const b = await SA(); stripeMock.nextCharge = "processing";
+  const d = await (await approveAuto(b)).json(); assert.equal(d.payment.state, "processing");
+  const p = attempts(b)[0];
+  assert.equal(b.row.status, "approved"); assert.equal(b.row.payment_status, "processing"); assert.equal(b.row.confirmed_at ?? null, null); assert.equal(b.row.amount_paid_cents, 0); assert.equal(p.status, "processing"); assert.equal(p.paid_at ?? null, null);
+  assert.equal(emailsTo(b, "is confirmed").length, 0); assert.equal((await assignDriver(b)).status, 409);
+  const ok = autoPiEvent("payment_intent.succeeded", p);
+  assert.equal((await routes.webhook.POST(hook(ok, { secret: "whsec_wrong" }))).status, 400);          // not signed by Stripe: ignored
+  assert.equal(b.row.confirmed_at ?? null, null); assert.equal(emailsTo(b, "is confirmed").length, 0);
+  // An amount that does not match is flagged for review and never paid or confirmed.
+  const c = await SA(); stripeMock.nextCharge = "processing"; await approveAuto(c); const cp = attempts(c)[0];
+  await routes.webhook.POST(hook(autoPiEvent("payment_intent.succeeded", cp, { amount_received: 100 })));
+  assert.equal(cp.status, "review"); assert.equal(c.row.payment_status, "review"); assert.equal(c.row.confirmed_at ?? null, null); assert.equal(emailsTo(c, "is confirmed").length, 0);
+  // The genuine event confirms the booking once, however often Stripe retries it.
+  assert.equal((await routes.webhook.POST(hook(ok))).status, 200);
+  assert.equal(p.status, "paid"); assert.equal(b.row.status, "confirmed"); assert.equal(b.row.payment_status, "paid"); assert.equal(b.row.amount_paid_cents, b.row.online_amount_cents);
+  await routes.webhook.POST(hook(ok)); await routes.webhook.POST(hook(autoPiEvent("payment_intent.succeeded", p)));
+  assert.equal(emailsTo(b, "is confirmed").length, 1); assert.equal(db.t("booking_status_history").filter((h: any) => h.booking_id === b.row.id && h.to_status === "confirmed").length, 1);
+  assert.equal(db.t("notification_logs").filter((l: any) => l.event === "payment.paid" && l.entity_id === b.row.id).length, 1);
+});
+
+test("variable amounts: each booking is charged its OWN server-calculated final amount (tier price + trip estimate + selected add-ons); browser amounts are ignored; one charge each", async () => {
+  const a = await SA({ totalCents: 1, amountCents: 5, estimatedFare: 1 });
+  const c = await SA({ airport: airportBlock }, { meetGreet: true, passengers: 3, childSeats: { booster: 2 } });
+  authOn(); setFixed(10000, 18000, 22000); net.emailOk = true; const d = await makeBooking(); await saveCardAuto(d);   // a later price change applies to NEW bookings only
+  const amounts = [a, c, d].map((x) => x.row.online_amount_cents);
+  assert.equal(new Set(amounts).size, 3, "three different final amounts");
+  assert.equal(a.row.online_amount_cents, 15000 + a.row.estimated_fare_cents);
+  assert.equal(c.row.online_amount_cents, 15000 + c.row.estimated_fare_cents + 3500 + 2000);              // + Meet & Greet + child seats
+  assert.equal(d.row.online_amount_cents, 18000 + d.row.estimated_fare_cents);
+  const from = stripeMock.charges.length;
+  for (const x of [a, c, d]) { stripeMock.nextCharge = "succeeded"; assert.equal((await (await approveAuto(x)).json()).payment.state, "paid"); }
+  const sent = stripeMock.charges.slice(from).map((x) => Number(x.body.get("amount")));
+  assert.deepEqual(sent, amounts); assert.equal(sent.length, 3);
+  for (const x of [a, c, d]) { assert.equal(attempts(x).length, 1); assert.equal(x.row.amount_paid_cents, x.row.online_amount_cents); assert.equal(x.row.payment_status, "paid"); }
+  const pc = attempts(c)[0]; assert.deepEqual([pc.fixed_price_cents, pc.meet_greet_cents, pc.other_addons_cents], [15000, 3500, 2000]);
+  setFixed(10000, 15000, 22000);
+});
+
+test("duplicate approvals, double clicks, network retries and a customer pressing Confirm at the same time can never charge a booking twice", async () => {
+  const b = await SA(); stripeMock.nextCharge = "processing"; const from = stripeMock.charges.length;
+  const [r1, r2] = await Promise.all([approveAuto(b), approveAuto(b)]);                                  // two admins / a double click at the same instant
+  assert.deepEqual([r1.status, r2.status].sort(), [200, 409]);
+  assert.equal(stripeMock.charges.length - from, 1); assert.equal(attempts(b).length, 1);
+  assert.equal((await approveAuto(b)).status, 409); assert.equal(stripeMock.charges.length - from, 1);
+  // Retry / re-check while the attempt is live only re-reads Stripe's result; the customer pressing Confirm joins the same attempt.
+  assert.equal((await (await retryCharge(b)).json()).payment.state, "processing"); assert.equal(stripeMock.charges.length - from, 1);
+  assert.equal((await (await confirmCharge(b)).json()).state, "processing"); assert.equal(stripeMock.charges.length - from, 1); assert.equal(attempts(b).length, 1);
+  await routes.webhook.POST(hook(autoPiEvent("payment_intent.succeeded", attempts(b)[0])));
+  assert.equal(b.row.payment_status, "paid");
+  const after = await retryCharge(b); assert.equal(after.status, 409);                                    // already paid: nothing to retry
+  assert.equal((await approveAuto(b)).status, 409); assert.equal((await confirmCharge(b)).status, 200); // a repeat Confirm on a paid booking only reports "paid"
+  assert.equal(stripeMock.charges.length - from, 1); assert.equal(attempts(b).filter((x: any) => x.status === "paid").length, 1); assert.equal(b.row.amount_paid_cents, b.row.online_amount_cents);
+
+  // A dropped connection: the outcome is UNKNOWN (not a failure). The retry repeats the SAME Stripe idempotency key, so Stripe can never create a second charge.
+  const n = await SA(); stripeMock.nextCharge = "network"; const nf = stripeMock.charges.length;
+  const rn = await (await approveAuto(n)).json(); assert.equal(rn.payment.state, "processing");
+  const np = attempts(n)[0]; assert.equal(np.status, "processing"); assert.equal(np.stripe_payment_intent_id ?? null, null); assert.equal(n.row.confirmed_at ?? null, null);
+  assert.equal(alerts(n, "payment.failed"), 0); assert.equal(emailsTo(n, "Action needed").length, 0);
+  stripeMock.nextCharge = "succeeded";
+  assert.equal((await (await retryCharge(n)).json()).payment.state, "paid");
+  const sent = stripeMock.charges.slice(nf); assert.equal(sent.length, 2); assert.ok(sent.every((x) => x.key === `charge-${np.id}`));
+  assert.equal(attempts(n).length, 1); assert.equal([...stripeMock.pis.values()].filter((x) => x.metadata.payment_id === np.id).length, 1);
+  assert.equal(n.row.status, "confirmed"); assert.equal(n.row.amount_paid_cents, n.row.online_amount_cents); assert.equal(emailsTo(n, "is confirmed").length, 1);
+});
+
+test("declined card (insufficient funds): approval stays recorded, nothing is paid or confirmed, the failure is recorded, the customer is told once, and they can recover", async () => {
+  const b = await SA(); stripeMock.nextCharge = "declined";
+  const r = await approveAuto(b); const d = await r.json();
+  assert.equal(r.status, 200); assert.equal(d.status, "approved"); assert.equal(d.payment.state, "declined");   // approval itself is never undone by a payment problem
+  const p = attempts(b)[0];
+  assert.equal(p.status, "failed"); assert.equal(p.failure_code, "insufficient_funds"); assert.match(p.failure_reason, /insufficient funds/i); assert.equal(p.paid_at ?? null, null);
+  assert.equal(b.row.status, "approved"); assert.ok(b.row.approved_at); assert.equal(b.row.payment_status, "failed"); assert.equal(b.row.confirmed_at ?? null, null); assert.equal(b.row.amount_paid_cents, 0);
+  assert.equal(emailsTo(b, "is confirmed").length, 0);
+  const need = emailsTo(b, "Action needed"); assert.equal(need.length, 1);
+  const nh = JSON.stringify(need[0].body); assert.match(nh, /not been charged/); assert.match(nh, /not confirmed yet/); assert.ok(nh.includes("/track#id="), "a link to their own booking page"); assert.ok(!nh.includes("/pay/"));
+  assert.ok(!/card was charged|has been charged|payment (was|is) (successful|confirmed)/i.test(nh), "never claims success");
+  assert.equal(alerts(b, "payment.failed"), 1);
+  // Stripe's own failure and cancellation events for the same attempt (retries, duplicates) add no second alert or e-mail.
+  const failed = autoPiEvent("payment_intent.payment_failed", p, { last_payment_error: { code: "card_declined", decline_code: "insufficient_funds" } });
+  await routes.webhook.POST(hook(failed)); await routes.webhook.POST(hook(failed)); await routes.webhook.POST(hook(autoPiEvent("payment_intent.canceled", p)));
+  assert.equal(alerts(b, "payment.failed"), 1); assert.equal(emailsTo(b, "Action needed").length, 1); assert.equal(p.status, "failed");
+  const { loadTrip } = await import("../src/lib/trip.ts");
+  assert.equal(((await loadTrip(db, b.row.payment_token)) as any).view.stage, "payment_failed");
+  // Admin retries: each is a NEW attempt after a FAILED one, never alongside a live one, and stops after three automatic attempts.
+  const from = stripeMock.charges.length;
+  assert.equal((await (await retryCharge(b)).json()).payment.state, "declined"); assert.equal((await (await retryCharge(b)).json()).payment.state, "declined");
+  assert.equal(attempts(b).length, 3); assert.equal(stripeMock.charges.length - from, 2);
+  const ex = (await (await retryCharge(b)).json()).payment; assert.equal(ex.attempted, false); assert.equal(ex.reason, "exhausted"); assert.equal(stripeMock.charges.length - from, 2);
+  assert.equal(b.row.confirmed_at ?? null, null); assert.equal(b.row.amount_paid_cents, 0);
+  // Recovery: the customer pays on their booking page (customer present), once.
+  stripeMock.nextCharge = "succeeded";
+  assert.equal((await (await confirmCharge(b)).json()).state, "paid");
+  assert.equal(b.row.status, "confirmed"); assert.equal(b.row.amount_paid_cents, b.row.online_amount_cents); assert.equal(attempts(b).filter((x: any) => x.status === "paid").length, 1);
+  assert.notEqual(attempts(b).find((x: any) => x.status === "paid").off_session, true); // customer-present, not automatic (the DB column defaults to false)
+  assert.equal(emailsTo(b, "is confirmed").length, 1);
+});
+
+test("authentication required: not claimed as paid, failure recorded, customer told to verify with their bank, automatic retry refused, and the customer-present flow completes it", async () => {
+  const b = await SA(); stripeMock.nextCharge = "auth_required"; const cancels = stripeMock.cancelCalls;
+  const d = await (await approveAuto(b)).json(); assert.equal(d.payment.state, "authentication_required");
+  const p = attempts(b)[0];
+  assert.equal(p.status, "failed"); assert.equal(p.failure_code, "authentication_required"); assert.equal(p.paid_at ?? null, null);
+  assert.equal(b.row.status, "approved"); assert.equal(b.row.payment_status, "failed"); assert.equal(b.row.confirmed_at ?? null, null); assert.equal(b.row.amount_paid_cents, 0);
+  assert.ok(stripeMock.cancelCalls > cancels, "the failed off-session intent is cancelled, never reused");
+  assert.equal(emailsTo(b, "is confirmed").length, 0);
+  const need = emailsTo(b, "Action needed"); assert.equal(need.length, 1); assert.match(JSON.stringify(need[0].body), /bank needs you to verify/);
+  const { loadTrip } = await import("../src/lib/trip.ts");
+  assert.equal(((await loadTrip(db, b.row.payment_token)) as any).view.stage, "action_required");
+  const n = stripeMock.charges.length; const rr = (await (await retryCharge(b)).json()).payment;
+  assert.equal(rr.attempted, false); assert.equal(rr.reason, "needs_customer"); assert.equal(stripeMock.charges.length, n);   // another automatic attempt would only fail again
+  // The customer opens their booking page: a customer-present payment hands the bank's check to the browser (3-D Secure) and Stripe verifies it.
+  const cd = await (await confirmCharge(b)).json(); assert.equal(cd.state, "requires_action"); assert.match(cd.clientSecret, /_secret_/);
+  const p2 = attempts(b).find((x: any) => x.off_session !== true && x.status === "requires_action"); assert.ok(p2);
+  assert.equal(b.row.confirmed_at ?? null, null);
+  const pi = stripeMock.pis.get(p2.stripe_payment_intent_id); pi.status = "succeeded"; pi.amount_received = pi.amount;
+  assert.equal((await (await finalizePost(b)).json()).state, "paid");
+  assert.equal(b.row.status, "confirmed"); assert.equal(b.row.payment_status, "paid"); assert.equal(b.row.amount_paid_cents, b.row.online_amount_cents);
+  assert.equal(emailsTo(b, "is confirmed").length, 1); assert.equal(attempts(b).filter((x: any) => x.status === "paid").length, 1);
+});
+
+test("no recorded authorization (older card, withheld, wrong version) or Stripe switched off: approval charges nothing and the customer confirms on their booking page", async () => {
+  const b = await SC(); assert.equal(b.row.charge_consent_at ?? null, null);                              // saved with the old wording: "you will be asked to confirm"
+  const from = stripeMock.charges.length; stripeMock.nextCharge = "succeeded";
+  const d = await (await approveAuto(b)).json(); assert.equal(d.payment, null);
+  assert.equal(stripeMock.charges.length, from); assert.equal(attempts(b).length, 0); assert.equal(b.row.payment_status, "card_saved"); assert.equal(b.row.status, "approved");
+  assert.match(JSON.stringify(emailsTo(b, "is approved")[0].body), /Confirm Booking (&|&amp;) Authorize Charge/);
+  assert.equal((await retryCharge(b)).status, 409);
+  assert.equal((await (await confirmCharge(b)).json()).state, "paid");                                     // the existing customer-confirmed flow still works unchanged
+  const c = await SA(); c.row.charge_consent_version = "auto-charge-v0";                                  // a version this code does not recognise is never trusted
+  const f2 = stripeMock.charges.length; assert.equal((await (await approveAuto(c)).json()).payment, null); assert.equal(stripeMock.charges.length, f2);
+  const e = await SA(); Object.assign(db.t("booking_settings")[0], { stripe_enabled: false });             // card payment switched off at approval time
+  assert.equal((await (await approveAuto(e)).json()).payment, null); assert.equal(stripeMock.charges.length, f2); assert.equal(e.row.status, "approved");
+  assert.ok(!/charging your saved card/.test(JSON.stringify(emailsTo(e, "is approved")[0].body)), "the e-mail never says a charge is happening when none will");
+  authOn();
+});
+
+test("auto-charge: no raw card data is stored, only Stripe ids and the consent record; migration 0020 is additive; failure classification and stage logic", async () => {
+  const b = await SA(); await approveAuto(b);
+  const stored = JSON.stringify([b.row, ...attempts(b)]);
+  assert.ok(!/4242424242424242|"cvc"|"cvv"|card_number|"number"/i.test(stored)); assert.ok(!stored.includes("sk_test_x")); assert.ok(!/_secret_/.test(stored));
+  assert.ok(stored.includes('"card_last4":"4242"')); assert.ok(stored.includes('"stripe_payment_method_id":"pm_'));
+  const sql = readFileSync(new URL("../supabase/migrations/0020_auto_charge_on_approval.sql", import.meta.url), "utf8");
+  assert.ok(!/\bdrop\s+(table|column|constraint|index)|truncate|delete\s+from|update\s+public|alter\s+column/i.test(sql), "additive only");
+  for (const col of ["charge_consent_at", "charge_consent_text", "charge_consent_version", "off_session", "failure_code"]) assert.match(sql, new RegExp(`add column if not exists ${col}\\b`));
+  assert.ok(!/card_number|\bcvc\b|\bcvv\b|\bpan\b/i.test(sql.replace(/--.*$/gm, "")), "no card number or CVC column");
+  const { classifyChargeFailure } = await import("../src/lib/stripe.ts");
+  assert.equal(classifyChargeFailure("authentication_required", true), "authentication_required");
+  assert.equal(classifyChargeFailure("insufficient_funds", true), "declined"); assert.equal(classifyChargeFailure("card_declined", false), "declined"); assert.equal(classifyChargeFailure("expired_card", false), "declined");
+  for (const unknown of ["network", "http_500", "http_429", "rate_limit", "lock_timeout", undefined, null]) assert.equal(classifyChargeFailure(unknown as any, false), "unknown");
+  const { customerStage, adminChecklist } = await import("../src/lib/customer-stage.ts");
+  const base = { status: "approved", card_flow: true, card_setup_at: "t", approved_at: "t", payment_released_at: "t", online_amount_cents: 100, charge_consent_at: "t" };
+  assert.equal(customerStage({ ...base, latest_charge_status: "failed", latest_failure_code: "authentication_required" }), "action_required");
+  assert.equal(customerStage({ ...base, latest_charge_status: "failed", latest_failure_code: "insufficient_funds" }), "payment_failed");
+  assert.equal(customerStage({ ...base, latest_charge_status: "processing" }), "processing");
+  assert.equal(adminChecklist({ ...base, customer_confirmed_at: null }).items.find((i: any) => i.key === "customer")!.done, true);   // authorization on file counts; no second confirmation is demanded
 });
