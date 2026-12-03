@@ -6,6 +6,10 @@
 .adm-nav a { padding: .55rem .75rem; color: var(--silver); font-size: .95rem; border-left: 2px solid transparent; }
 .adm-nav a:hover { background: var(--graphite); color: var(--white); }
 .adm-nav a[aria-current="page"] { background: var(--graphite); color: var(--white); border-left-color: var(--silver); }
+/* Keep every sidebar block at its natural height: the theme selector (overflow: hidden) was being shrunk to zero height by the flex column once the nav list exceeded the viewport, which is why it never showed. */
+.adm-side > * { flex-shrink: 0; }
+.adm-side .theme-toggle { width: 100%; }
+.adm-side .theme-toggle button { flex: 1 1 0; padding-inline: .35rem; white-space: nowrap; }
 .adm-user { margin-top: auto; font-size: .9rem; color: var(--muted); display: grid; gap: .5rem; }
 .adm-top { display: none; }
 .adm-main { padding: clamp(1rem, 3vw, 2.25rem); min-width: 0; }

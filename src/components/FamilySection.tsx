@@ -16,7 +16,7 @@ export default function FamilySection({ view }: { view: FamilyView }) {
               // eslint-disable-next-line @next/next/no-img-element
               <img src={view.image.src} srcSet={view.image.srcSet || undefined} sizes="(max-width: 860px) 92vw, 560px" alt={view.image.alt} loading="lazy" decoding="async" width={1200} height={750} />
             ) : (
-              <div className="family__fallback" aria-hidden="true"><Image src="/brand/vanta-mark.svg" alt="" width={240} height={150} /></div>
+              <div className="family__fallback" aria-hidden="true"><Image src="/brand/vanta-mark.png" alt="" width={240} height={145} /></div>
             )}
           </div>
           <div className="family__text">

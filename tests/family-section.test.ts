@@ -97,7 +97,7 @@ test("home page places the section after the trust block, only when enabled, wit
 test("section markup: heading, subheading, paragraph and closing line; accessible image; no third-party watermark text or invented URLs", () => {
   const c = read("src/components/FamilySection.tsx");
   assert.ok(c.includes('aria-labelledby="family-title"') && c.includes("<h2") && c.includes("family__closing") && c.includes("alt={view.image.alt}"));
-  assert.ok(c.includes("/brand/vanta-mark.svg"), "branded fallback uses an existing asset");
+  assert.ok(c.includes("/brand/vanta-mark.png"), "branded fallback uses an existing asset");
   const all = c + read("src/lib/family-section.ts") + read("supabase/migrations/0011_hero_slideshow_family_section.sql");
   assert.ok(!/mnmridez/i.test(all) && !/unsplash|pexels|placeholder\.com/i.test(all));
   const css = read("src/app/globals.css");

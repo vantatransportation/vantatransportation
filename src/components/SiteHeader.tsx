@@ -69,7 +69,7 @@ export default function SiteHeader() {
       if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     };
-    const mq = window.matchMedia("(min-width: 861px)");
+    const mq = window.matchMedia("(min-width: 1181px)");
     const onResize = () => { if (mq.matches) setOpen(false); };
     document.addEventListener("keydown", onKey);
     mq.addEventListener("change", onResize);
@@ -80,7 +80,7 @@ export default function SiteHeader() {
     <header className="header">
       <div className="container header__inner">
         <Link href="/" className="brand" aria-label="Vanta Transportation home" onClick={() => close()}>
-          <Image src="/brand/vanta-mark.svg" alt="" width={44} height={28} priority />
+          <Image src="/brand/vanta-mark.png" alt="" width={44} height={27} priority />
           <span className="brand__text">
             <span className="brand__name">VANTA</span>
             <span className="brand__sub">TRANSPORTATION</span>

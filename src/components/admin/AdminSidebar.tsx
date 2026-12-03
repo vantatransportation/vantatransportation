@@ -29,7 +29,7 @@ export default function AdminSidebar({ email }: { email: string }) {
   return (
     <>
       <div className="adm-top">
-        <Link href="/admin" className="brand"><Image src="/brand/vanta-mark.svg" alt="" width={36} height={22} /><span className="brand__name" style={{ fontSize: "1.1rem" }}>VANTA</span></Link>
+        <Link href="/admin" className="brand"><Image src="/brand/vanta-mark.png" alt="" width={36} height={22} /><span className="brand__name" style={{ fontSize: "1.1rem" }}>VANTA</span></Link>
         <div className="adm-top__tools">
           <ThemeToggle compact storageKey={ADMIN_THEME_KEY} fallbackKey={THEME_KEY} />
           <button className="nav-toggle" style={{ display: "block" }} aria-expanded={open} aria-controls="adm-side" aria-label="Menu" onClick={() => setOpen((o) => !o)}><span /></button>
@@ -38,7 +38,7 @@ export default function AdminSidebar({ email }: { email: string }) {
       {open && <div className="adm-scrim" onClick={() => setOpen(false)} />}
       <aside id="adm-side" className="adm-side" data-open={open}>
         <Link href="/admin" className="brand" onClick={() => setOpen(false)}>
-          <Image src="/brand/vanta-mark.svg" alt="" width={44} height={28} />
+          <Image src="/brand/vanta-mark.png" alt="" width={44} height={27} />
           <span className="brand__text"><span className="brand__name" style={{ fontSize: "1.2rem" }}>VANTA</span><span className="brand__sub">ADMIN</span></span>
         </Link>
         <NotificationCenter />

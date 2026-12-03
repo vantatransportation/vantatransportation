@@ -115,9 +115,11 @@ p { max-width: 62ch; }
 .brand__text { display: flex; flex-direction: column; line-height: 1; }
 .brand__name { font-family: var(--font-display); font-size: 1.45rem; letter-spacing: .32em; color: var(--silver); }
 .brand__sub { font-family: var(--font-display); font-size: .875rem; letter-spacing: .3em; color: var(--muted); margin-top: .3rem; }
-.nav { display: flex; align-items: center; gap: 2.25rem; }
-.nav__links { display: flex; align-items: center; gap: 1.9rem; }
-.nav__actions { display: flex; align-items: center; gap: 1rem; padding-left: 1.5rem; border-left: 1px solid var(--line); }
+.nav { display: flex; align-items: center; gap: 1.5rem; flex-shrink: 0; }
+.nav__links { display: flex; align-items: center; gap: 1.35rem; }
+.nav__actions { display: flex; align-items: center; gap: .75rem; padding-left: 1.1rem; border-left: 1px solid var(--line); }
+.nav a, .nav button, .brand { white-space: nowrap; }
+.brand, .nav__links > *, .nav__actions > * { flex-shrink: 0; }
 .nav__home { display: none; }
 .nav a:not(.btn) { position: relative; font-size: 1rem; color: var(--silver); padding-block: .4rem; transition: color .2s; }
 .nav a:not(.btn)::after { content: ""; position: absolute; left: 0; bottom: 0; height: 1px; width: 100%; background: var(--silver); transform: scaleX(0); transform-origin: left; transition: transform .25s; }
@@ -130,7 +132,7 @@ p { max-width: 62ch; }
 .nav-toggle[aria-expanded="true"] span { background: transparent; }
 .nav-toggle[aria-expanded="true"] span::before { top: 0; transform: rotate(45deg); }
 .nav-toggle[aria-expanded="true"] span::after { top: 0; transform: rotate(-45deg); }
-@media (max-width: 860px) {
+@media (max-width: 1180px) {
   /* Mobile navbar: solid grey background with white text (same in dark and light themes).
      backdrop-filter is removed on mobile: it turns the header into the containing block for the
      fixed menu panel, which collapsed the panel and made its background look transparent. */
@@ -165,9 +167,9 @@ p { max-width: 62ch; }
 .hero h1 { margin-bottom: 1.5rem; }
 .hero .lede { margin-bottom: 2.2rem; }
 .hero__actions { display: flex; flex-wrap: wrap; gap: .9rem; }
-.hero__mark { position: relative; width: min(100%, 460px); margin-inline: auto; aspect-ratio: 240 / 150; }
+.hero__mark { position: relative; width: min(100%, 460px); margin-inline: auto; aspect-ratio: 502 / 434; }
 .hero__mark img { width: 100%; height: 100%; }
-.hero__mark::after { content: ""; position: absolute; inset: 0; -webkit-mask: url(/brand/vanta-mark.svg) center / contain no-repeat; mask: url(/brand/vanta-mark.svg) center / contain no-repeat; background: linear-gradient(105deg, transparent 38%, rgba(255,255,255,.95) 50%, transparent 62%) 160% 0 / 260% 100% no-repeat; animation: sheen 2.2s .5s ease-out 1 both; }
+.hero__mark::after { content: ""; position: absolute; inset: 0; -webkit-mask: url(/brand/vanta-lockup.png) center / contain no-repeat; mask: url(/brand/vanta-lockup.png) center / contain no-repeat; background: linear-gradient(105deg, transparent 38%, rgba(255,255,255,.95) 50%, transparent 62%) 160% 0 / 260% 100% no-repeat; animation: sheen 2.2s .5s ease-out 1 both; }
 @keyframes sheen { to { background-position: -60% 0; } }
 @media (max-width: 860px) { .hero__grid { grid-template-columns: 1fr; } .hero__mark { width: 62%; order: -1; margin-inline: 0; } }
 

@@ -16,7 +16,7 @@ export default function FleetJoinSection({ photo, photoName }: { photo?: string 
             {hasRealPhoto(photo) ? (
               <VehiclePhoto src={photo} name={photoName || "A Vanta chauffeured vehicle"} width={1200} height={750} sizes="(max-width: 860px) 92vw, 560px" />
             ) : (
-              <div className="family__fallback" aria-hidden="true"><Image src="/brand/vanta-mark.svg" alt="" width={240} height={150} /></div>
+              <div className="family__fallback" aria-hidden="true"><Image src="/brand/vanta-mark.png" alt="" width={240} height={145} /></div>
             )}
           </div>
           <div className="family__text fleetjoin__text">

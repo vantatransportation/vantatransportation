@@ -11,11 +11,11 @@
 const VERSION = "v1";
 const STATIC_CACHE = `vanta-static-${VERSION}`;
 const OFFLINE_URL = "/offline.html";
-const PRECACHE = [OFFLINE_URL, "/icons/icon-192.png", "/icons/icon-512.png", "/brand/vanta-mark.svg"];
+const PRECACHE = [OFFLINE_URL, "/icons/icon-192.png", "/icons/icon-512.png", "/brand/vanta-mark.png"];
 
 // Public, non-personal, cacheable static paths. Anything else is not cached.
 const isCacheableStatic = (url) =>
-  url.pathname.startsWith("/_next/static/") || url.pathname.startsWith("/icons/") || url.pathname === "/brand/vanta-mark.svg" || url.pathname === "/brand/vanta-logo.png";
+  url.pathname.startsWith("/_next/static/") || url.pathname.startsWith("/icons/") || url.pathname === "/brand/vanta-mark.png" || url.pathname === "/brand/vanta-lockup.png" || url.pathname === "/brand/vanta-logo.png";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(STATIC_CACHE).then((c) => c.addAll(PRECACHE)).then(() => self.skipWaiting()));

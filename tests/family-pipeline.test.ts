@@ -166,7 +166,7 @@ test("with nothing configured the section keeps its built-in copy and the Vanta 
   assert.equal(v.title, FAMILY_DEFAULTS.title);
   assert.equal(v.image, null);
   const c = read("src/components/FamilySection.tsx");
-  assert.ok(c.includes("{view.image ? (") && c.includes("/brand/vanta-mark.svg"), "the mark is the fallback only");
+  assert.ok(c.includes("{view.image ? (") && c.includes("/brand/vanta-mark.png"), "the mark is the fallback only");
 });
 
 test("a failed write is reported, changes nothing (all six rows are one statement) and does not refresh the site", async () => {

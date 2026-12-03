@@ -5,7 +5,7 @@ every route keeps its existing server-side authentication. Installing grants no 
 
 ## Added
 - `src/app/manifest.ts` – web app manifest (served at `/manifest.webmanifest`).
-- `public/icons/*` – icon-192/512 (any), icon-maskable-192/512, apple-touch-icon (180), icon-32; rendered from `public/brand/vanta-mark.svg` on the brand black.
+- `public/icons/*` – icon-192/512 (any), icon-maskable-192/512, apple-touch-icon (180), icon-32; rendered from the official logo mark (`public/brand/vanta-mark.png`) on the brand black.
 - `public/sw.js` – minimal service worker. Network-only for pages and all APIs; offline fallback page; caches only `/_next/static/*`, `/icons/*` and the brand mark. Ignores non-GET and cross-origin requests.
 - `public/offline.html` – self-contained offline page.
 - `src/components/PwaRegister.tsx` – registers the worker (production only).

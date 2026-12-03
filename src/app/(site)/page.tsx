@@ -38,7 +38,7 @@ export default async function Home() {
               <p className="hero__note">{text(content, "contact.hours")}</p>
             </div>
             <div className="hero__mark">
-              <Image src="/brand/vanta-mark.svg" alt="Vanta Transportation" width={460} height={288} priority />
+              <Image src="/brand/vanta-lockup.png" alt="Vanta Transportation" width={460} height={398} priority />
             </div>
           </div>
           <TripStrip cta="See my fare" />

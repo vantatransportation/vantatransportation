@@ -219,7 +219,7 @@ test("home page: hero text, both CTAs, trip form and mark are unchanged; the sli
   const page = read("src/app/(site)/page.tsx");
   assert.ok(page.includes('text(content, "hero.title"') && page.includes('text(content, "hero.subtitle")'));
   assert.ok(page.includes('OpenCalculator className="btn btn--primary"') && page.includes('href="/quote" className="btn btn--ghost"'));
-  assert.ok(page.includes('<TripStrip cta="See my fare" />') && page.includes("/brand/vanta-mark.svg"));
+  assert.ok(page.includes('<TripStrip cta="See my fare" />') && page.includes("/brand/vanta-lockup.png"));
   assert.ok(page.includes('className={`hero${heroView ? " hero--media" : ""}`}'), "without slides the section keeps the plain 'hero' class");
   assert.ok(page.includes("{heroView && <HeroSlideshow view={heroView} />}"));
 });
