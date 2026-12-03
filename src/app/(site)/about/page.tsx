@@ -24,7 +24,7 @@ export default async function About() {
           </div>
           <div>
             <h2 style={{ marginBottom: "1.5rem", fontSize: "2rem" }}>Our standards</h2>
-            <div style={{ background: "var(--light)", color: "#1b1c1e", padding: "1.25rem 1.5rem" }}>
+            <div style={{ background: "var(--paper)", color: "var(--ink)", padding: "1.25rem 1.5rem" }}>
               <StandardsList standards={standards} />
             </div>
           </div>
