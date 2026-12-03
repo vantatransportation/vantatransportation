@@ -2,6 +2,7 @@ import ContentEditor, { type ContentRow } from "@/components/admin/ContentEditor
 import { adminPage } from "@/lib/admin/data";
 import { configWarnings } from "@/lib/notify";
 import { BUSINESS_TZ } from "@/lib/config";
+import PushSettings from "@/components/admin/PushSettings";
 
 export const metadata = { title: "Settings" };
 
@@ -12,6 +13,7 @@ const ENV: [string, string][] = [
   ["NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME", "Cloudinary cloud name"], ["NEXT_PUBLIC_CLOUDINARY_API_KEY", "Cloudinary API key (public identifier)"], ["CLOUDINARY_API_SECRET", "Cloudinary API secret (server only; value never shown)"],
   ["BREVO_API_KEY", "Brevo API key (server only; value never shown)"], ["BREVO_SENDER_EMAIL", "Brevo verified sender email"], ["BREVO_SENDER_NAME", "Email sender name"],
   ["BUSINESS_NOTIFICATION_EMAIL", "Business notification recipient (defaults to the business email)"], ["NEXT_PUBLIC_SITE_URL", "Public site URL (used in links)"],
+  ["VAPID_PUBLIC_KEY", "Web Push public key (browser notifications)"], ["VAPID_PRIVATE_KEY", "Web Push private key (server only; value never shown)"], ["VAPID_SUBJECT", "Web Push contact (mailto: or https:// address)"],
 ];
 
 export default async function Settings() {
@@ -34,6 +36,7 @@ export default async function Settings() {
         {ENV.map(([k, d]) => <tr key={k}><td><code>{k}</code></td><td>{d}</td><td><span className={`pill ${process.env[k] ? "pill--ok" : "pill--warn"}`}>{process.env[k] ? "Set" : "Not set"}</span></td></tr>)}
         <tr><td><code>BUSINESS_TIMEZONE</code></td><td>Time zone for pickup times</td><td><span className="pill pill--ok">{BUSINESS_TZ}</span></td></tr>
       </tbody></table></div>
+      <PushSettings />
       <h2>Notification preferences</h2>
       <p className="adm-sub">Enter <code>true</code> or <code>false</code>. Confirmed, cancelled and no-show emails are always sent to customers; this switch adds every other status change.</p>
       <ContentEditor rows={rows} />

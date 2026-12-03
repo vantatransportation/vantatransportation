@@ -7,7 +7,8 @@ import { postJson } from "./util";
 /**
  * In-dashboard alerts plus optional native browser notifications (the browser Notifications API,
  * no third-party service). IMPORTANT LIMIT: notifications only fire while an admin dashboard tab is
- * open in the browser. Closing the browser stops them (Web Push is not implemented).
+ * open in the browser. Background notifications with the dashboard closed are separate: they use Web Push (see PushSettings and
+ * src/lib/push) and share the notification `tag` (the alert id), so the same alert replaces rather than stacks.
  */
 interface Item { id: string; event: string; title: string; body: string; link: string; created_at: string; read: boolean }
 type Perm = "unsupported" | "default" | "granted" | "denied";

@@ -4,6 +4,8 @@ import { buildNotification, renderEmail, type EmailMessage, type NotifyEvent } f
 import { brevoConfigured, sendBrevoEmail, type SendResult } from "./brevo";
 import { DEFAULT_BUSINESS_EMAIL } from "@/lib/config";
 import { siteBase, trackingUrl } from "@/lib/tracking-url";
+import { randomUUID } from "node:crypto";
+import { notifyAdminPush } from "@/lib/push";
 
 export interface ConfigWarning { channel: "email" | "maps" | "database" | "payments" | "photos"; message: string }
 
@@ -54,10 +56,16 @@ async function attempt(db: SupabaseClient, logId: string, msg: EmailMessage, pre
   if (!result.ok) console.error("[notify] email failed:", result.error); // never logs keys or message bodies
 }
 
-/** In-dashboard alert; the admin UI turns these into native browser notifications. Written only after the record is saved. */
-async function recordAdminAlert(db: SupabaseClient, event: NotifyEvent, entity: { type: string; id: string }, a: { title: string; body: string; link: string }, suffix: string) {
-  const ins = await db.from("admin_notifications").insert({ event, entity_type: entity.type, entity_id: entity.id, title: a.title, body: a.body, link: a.link, dedupe_key: `${event}:${entity.id}:${suffix}` });
-  if (ins.error && ins.error.code !== "23505") console.error("[notify] could not write admin alert", ins.error.message);
+/**
+ * In-dashboard alert (also the source for native browser notifications). Written only after the record is saved. A background Web Push is
+ * started ONLY when this insert succeeds: the unique dedupe_key rejects repeats (23505), so retries and webhook replays never push twice.
+ * Returns the already-running push (it never rejects) so the caller can let it overlap the emails.
+ */
+async function recordAdminAlert(db: SupabaseClient, event: NotifyEvent, entity: { type: string; id: string }, a: { title: string; body: string; link: string }, suffix: string): Promise<Promise<void> | null> {
+  const id = randomUUID();
+  const ins = await db.from("admin_notifications").insert({ id, event, entity_type: entity.type, entity_id: entity.id, title: a.title, body: a.body, link: a.link, dedupe_key: `${event}:${entity.id}:${suffix}` });
+  if (ins.error) { if (ins.error.code !== "23505") console.error("[notify] could not write admin alert", ins.error.message); return null; }
+  return notifyAdminPush(db, { id, event, link: a.link });
 }
 
 /**
@@ -75,7 +83,7 @@ export async function notify(
     const _trackUrl = data._trackUrl ?? (code ? trackingUrl(code) ?? undefined : undefined);
     const built = buildNotification(event, { ...data, _trackUrl, _id: entity.id, _adminUrl: base ? `${base}/admin/${ADMIN_SECTION[entity.type] ?? "quotes"}/${entity.id}` : undefined });
     const suffix = options.dedupeSuffix ?? "";
-    if (built.admin) await recordAdminAlert(db, event, entity, built.admin, suffix);
+    const pushing = built.admin ? await recordAdminAlert(db, event, entity, built.admin, suffix) : null;
     for (const msg of built.emails) {
       const ins = await db.from("notification_logs").insert({
         channel: "email", event, entity_type: entity.type, entity_id: entity.id, dedupe_key: `${event}:${entity.id}:${suffix}:${msg.audience}`, status: "pending", payload: msg as never,
@@ -86,6 +94,7 @@ export async function notify(
       }
       await attempt(db, ins.data.id as string, msg, 0);
     }
+    await pushing; // started before the emails; never rejects, never throws
   } catch (e) {
     console.error("[notify] unexpected error", e instanceof Error ? e.message : e);
   }
