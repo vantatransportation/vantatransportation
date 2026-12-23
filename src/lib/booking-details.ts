@@ -1,5 +1,6 @@
 /** Validation for the family-focused booking fields. Pure: no framework or database imports. */
 import { clean, phoneDigits, EMAIL_RE } from "./validation";
+import { parseRidePreferences, type RidePreferences } from "./ride-preferences";
 
 export interface PassengerInfo { name: string; phone: string; email: string | null }
 export interface ContactInfo { name: string; relationship: string | null; phone: string; type: "emergency" | "secondary" }
@@ -17,6 +18,7 @@ export interface BookingDetails {
   contacts: ContactInfo[];
   airport: AirportInfo | null;
   policiesAcknowledged: boolean;
+  ridePreferences: RidePreferences;
 }
 export type DetailsResult = { ok: true; details: BookingDetails } | { ok: false; error: string; fields: Record<string, string> };
 
@@ -79,6 +81,7 @@ export function validateBookingDetails(body: Record<string, unknown>): DetailsRe
     details: {
       bookingFor, passenger, luggageCount, assistanceNotes: opt(body.assistanceNotes, 1000), pickupInstructions: opt(body.pickupInstructions, 1000),
       contacts, airport, policiesAcknowledged: true,
+      ridePreferences: parseRidePreferences(body.rideTemperature, body.quietRide, body.helpWithBags),
     },
   };
 }

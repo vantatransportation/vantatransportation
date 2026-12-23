@@ -14,6 +14,7 @@ import { adminChecklist } from "@/lib/customer-stage";
 import { getHelpline } from "@/lib/helpline";
 import { loadBookingSettings } from "@/lib/policies";
 import { REGION_LABEL, type Region } from "@/lib/coverage";
+import { temperatureLabel } from "@/lib/ride-preferences";
 import { fulfilmentSummary, partnerOptions } from "@/lib/partners";
 
 export const metadata = { title: "Booking" };
@@ -115,6 +116,12 @@ export default async function BookingDetail({ params }: { params: Promise<{ id: 
             <dt>Vehicle</dt><dd>{(b.vehicles as { name: string } | null)?.name} {(b.vehicle_tiers as { name: string } | null)?.name ? `(${(b.vehicle_tiers as { name: string }).name})` : ""}</dd>
             <dt>Route</dt><dd>{b.distance_miles} mi, about {b.duration_minutes} min{b.avoid_tolls ? ", avoiding tolls" : ""}</dd>
             {b.source_quote_request_id && <><dt>From quote</dt><dd><Link href={`/admin/quotes/${b.source_quote_request_id}`} style={{ textDecoration: "underline" }}>View quote request</Link></dd></>}
+          </dl>
+          <h3 style={{ marginTop: "1.1rem" }}>Ride Preferences</h3>
+          <dl className="kv">
+            <dt>Temperature</dt><dd>{temperatureLabel(b.ride_temperature)}</dd>
+            <dt>Quiet Ride</dt><dd>{b.quiet_ride ? <strong>Yes</strong> : <span className="muted">No</span>}</dd>
+            <dt>Help with Bags</dt><dd>{b.help_with_bags ? <strong>Yes</strong> : <span className="muted">No</span>}</dd>
           </dl>
         </div>
         <div className="panel">

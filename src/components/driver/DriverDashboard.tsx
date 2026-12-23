@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { STATUS_LABEL } from "@/lib/booking-status";
 import type { DriverProfileCard, DriverRide } from "@/lib/driver/rides";
 import { driverInitials } from "@/lib/driver/profile";
+import { temperatureLabel } from "@/lib/ride-preferences";
 import { splitRides } from "@/lib/driver/dashboard";
 import ChatPanel from "@/components/chat/ChatPanel";
 import StarRatingForm from "@/components/StarRatingForm";
@@ -140,6 +141,12 @@ function RideCard({ r, tz, busy, onAdvance, nowMs, featured }: { r: DriverRide; 
         {r.pickupInstructions && <><dt>Pickup notes</dt><dd>{r.pickupInstructions}</dd></>}
         {r.assistanceNotes && <><dt>Assistance</dt><dd>{r.assistanceNotes}</dd></>}
         {r.notes && <><dt>Customer notes</dt><dd>{r.notes}</dd></>}
+      </dl>
+      <h3 style={{ fontSize: "1rem", marginTop: ".9rem", marginBottom: ".4rem" }}>Passenger Preferences</h3>
+      <dl className="kv">
+        <dt>Temperature</dt><dd>{temperatureLabel(r.preferences.temperature)}</dd>
+        <dt>Quiet Ride</dt><dd>{r.preferences.quietRide ? <strong>Yes</strong> : <span className="muted">No</span>}</dd>
+        <dt>Help with Bags</dt><dd>{r.preferences.helpWithBags ? <strong>Yes</strong> : <span className="muted">No</span>}</dd>
       </dl>
       {r.open && r.chatOpen && <p><button type="button" className="btn btn--ghost" style={{ minHeight: 48, width: "100%" }} aria-expanded={chat} onClick={() => setChat((v) => !v)}>{chat ? "Hide chat" : "Chat with customer"}</button></p>}
       {r.open && !r.chatOpen && <p className="muted">{r.awaitingPayment ? "Chat opens once the booking is confirmed." : r.chatOpensAt ? `Chat with the customer opens ${fmt(r.chatOpensAt, tz)} (24 hours before pickup).` : "Chat is not available for this ride."}</p>}

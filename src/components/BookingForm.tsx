@@ -11,6 +11,7 @@ import { TRIP_STORAGE_KEY, type StoredTrip } from "@/lib/fare/client-types";
 import type { PublicPolicies } from "@/lib/policies";
 import { SEAT_CONFIRMATION_NOTE } from "@/lib/policy-text";
 import { seatCount } from "@/lib/child-seats";
+import { TEMPERATURE_OPTIONS } from "@/lib/ride-preferences";
 
 type Status = { kind: "idle" } | { kind: "sending" } | { kind: "error"; message: string; fields?: Record<string, string> };
 
@@ -72,6 +73,7 @@ export default function BookingForm({ policies }: { policies: PublicPolicies }) 
           luggageCount: g("luggage"), assistanceNotes: g("assistance"), pickupInstructions: g("pickupInstructions"), contacts,
           airport: airport ? { airport: g("a.airport"), flightNumber: g("a.flightNumber"), direction: g("a.direction"), flightDate: g("a.flightDate"), passengerName: g("a.passengerName"), pickupInstructions: g("a.instructions"), meetGreet } : null,
           policiesAcknowledged: fd.get("ack") === "on",
+          rideTemperature: g("rideTemperature"), quietRide: fd.get("quietRide") === "on", helpWithBags: fd.get("helpWithBags") === "on",
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -145,6 +147,16 @@ export default function BookingForm({ policies }: { policies: PublicPolicies }) 
             <div className="field full"><label htmlFor="b-assist">Assistance notes (optional)</label><textarea id="b-assist" name="assistance" style={{ minHeight: 90 }} /><span className="help muted">For example: help with bags or stairs. {policies.assistanceText}</span></div>
             <div className="field full"><label htmlFor="b-pi">Pickup instructions (optional)</label><textarea id="b-pi" name="pickupInstructions" style={{ minHeight: 90 }} placeholder="Door number, building entrance, gate code…" /></div>
           </div>
+        </fieldset>
+
+        <fieldset className="fieldset">
+          <legend>Ride Preferences</legend>
+          <div className="ride-prefs">
+            <div className="field"><label htmlFor="b-temp">Temperature</label><select id="b-temp" name="rideTemperature" defaultValue="none">{TEMPERATURE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select></div>
+            <label className="switch"><span>Quiet Ride<span className="muted">Minimal conversation</span></span><input type="checkbox" role="switch" name="quietRide" /></label>
+            <label className="switch"><span>Help with Bags<span className="muted">Assistance with your luggage</span></span><input type="checkbox" role="switch" name="helpWithBags" /></label>
+          </div>
+          <p className="muted" style={{ marginTop: ".6rem" }}>Complimentary: these do not change your price.</p>
         </fieldset>
 
         <fieldset className="fieldset">

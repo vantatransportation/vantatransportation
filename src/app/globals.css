@@ -408,6 +408,14 @@ body { overflow-x: hidden; }
 .choice { display: flex; gap: .7rem; align-items: flex-start; padding: .35rem 0; cursor: pointer; color: var(--light); }
 .choice input { width: 20px; height: 20px; min-height: 0; margin-top: .2rem; accent-color: var(--silver); flex: none; }
 .choices { display: grid; gap: .4rem; }
+.ride-prefs { display: grid; gap: .6rem; }
+.switch { display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 48px; cursor: pointer; color: var(--light); }
+.switch > span > span { display: block; font-size: .9rem; }
+.switch input { appearance: none; position: relative; flex: none; width: 48px; height: 28px; margin: 0; border: 1px solid var(--dark-grey); border-radius: 999px; background: var(--black); cursor: pointer; transition: background .2s, border-color .2s; }
+.switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: var(--silver); transition: transform .2s, background .2s; }
+.switch input:checked { background: var(--silver); border-color: var(--silver); }
+.switch input:checked::after { transform: translateX(20px); background: var(--on-silver); }
+.switch input:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .policy-box { grid-column: 1 / -1; background: var(--graphite); border-left: 3px solid var(--silver); padding: 1rem 1.2rem; font-size: .95rem; }
 .policy-box p { margin: 0 0 .6rem; max-width: none; }
 .policy-box p:last-child { margin-bottom: 0; }

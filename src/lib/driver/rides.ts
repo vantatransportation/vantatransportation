@@ -5,6 +5,7 @@ import { chatOpen } from "@/lib/chat-server";
 import { loadBookingSettings } from "@/lib/policies";
 import { driverDisplayName } from "@/lib/driver/profile";
 import { driverRatingSummary } from "@/lib/ratings";
+import { parseRidePreferences, type RidePreferences } from "@/lib/ride-preferences";
 
 /**
  * What a driver may see about THEIR OWN assigned rides. Deliberately excludes pricing, payment state, tokens, internal notes
@@ -15,6 +16,7 @@ export interface DriverRide {
   id: string; reference: string; status: BookingStatus; pickupAt: string; pickup: string; dropoff: string | null; stops: string[];
   passengers: number; checkedBags: number | null; carryOnBags: number | null; assistanceNotes: string | null; pickupInstructions: string | null; notes: string | null;
   contactName: string | null; passengerName: string | null;
+  preferences: RidePreferences;
   open: boolean; awaitingPayment: boolean; nextStatuses: BookingStatus[];
   /** ISO time the Start Ride button unlocks (two hours before pickup), computed on the server. Null when the pickup time is invalid. */
   chatOpen: boolean; chatOpensAt: string | null;
@@ -42,7 +44,7 @@ export async function loadDriverProfile(db: SupabaseClient, driverId: string): P
   };
 }
 
-const COLS = "id,reference,status,pickup_at,pickup_address,dropoff_address,passengers,checked_bags,carry_on_bags,assistance_notes,pickup_instructions,notes,customer_id,driver_id,confirmed_at,payment_status";
+const COLS = "id,reference,status,pickup_at,pickup_address,dropoff_address,passengers,checked_bags,carry_on_bags,assistance_notes,pickup_instructions,notes,customer_id,driver_id,confirmed_at,payment_status,ride_temperature,quiet_ride,help_with_bags";
 
 export async function loadDriverRides(db: SupabaseClient, driverId: string): Promise<DriverRide[]> {
   const { data: rows, error } = await db.from("bookings").select(COLS).eq("driver_id", driverId).order("pickup_at", { ascending: true }).limit(300);
@@ -74,6 +76,7 @@ export async function loadDriverRides(db: SupabaseClient, driverId: string): Pro
       assistanceNotes: open ? b.assistance_notes ?? null : null, pickupInstructions: open ? b.pickup_instructions ?? null : null, notes: open ? b.notes ?? null : null,
       contactName: open ? cust?.name ?? null : null,
       passengerName: open ? pax?.full_name ?? null : null,
+      preferences: parseRidePreferences(b.ride_temperature, b.quiet_ride, b.help_with_bags),
       open, awaitingPayment: open && !mayProgress,
       nextStatuses: mayProgress ? DRIVER_FLOW.filter((to) => canTransition("driver", status, to)) : [],
       chatOpen: chatOpen({ ...b, status, driver_id: b.driver_id ?? null }), chatOpensAt: chatOpensAt(b.pickup_at),

@@ -50,7 +50,7 @@ export type CreateBookingResult =
     }
   | { ok: false; status: number; error: string };
 
-const NO_DETAILS: BookingDetails = { bookingFor: "self", passenger: null, luggageCount: null, assistanceNotes: null, pickupInstructions: null, contacts: [], airport: null, policiesAcknowledged: false };
+const NO_DETAILS: BookingDetails = { bookingFor: "self", passenger: null, luggageCount: null, assistanceNotes: null, pickupInstructions: null, contacts: [], airport: null, policiesAcknowledged: false, ridePreferences: { temperature: "none", quietRide: false, helpWithBags: false } };
 
 export async function createBooking(db: SupabaseClient, input: CreateBookingInput): Promise<CreateBookingResult> {
   const { trip } = input;
@@ -173,6 +173,7 @@ export async function createBooking(db: SupabaseClient, input: CreateBookingInpu
     meet_greet_selected: wantsMG, meet_greet_fee_cents: online && wantsMG ? online.meetGreetCents : null, online_amount_cents: online?.totalCents ?? null, payment_status: plan ? "unpaid" : "not_required", card_flow: cardFlow,
     trip_direction: rt ? "round_trip" : "one_way", booking_for: details.bookingFor, luggage_count: details.luggageCount,
     assistance_notes: details.assistanceNotes, pickup_instructions: details.pickupInstructions,
+    ride_temperature: details.ridePreferences.temperature, quiet_ride: details.ridePreferences.quietRide, help_with_bags: details.ridePreferences.helpWithBags,
     service_region: region, fulfilment_mode: ful.mode, requires_manual_review: ful.requiresManualReview, review_reason: ful.reason,
     policies_acknowledged_at: details.policiesAcknowledged ? now : null,
     policy_snapshot: { waitingIncludedMinutes: settings.waitingIncludedMinutes, waitingIncrementMinutes: settings.waitingIncrementMinutes, waitingRateApproved: settings.waitingRateCents != null, waitingText: policies.waitingText, noShowText: policies.noShowText, assistanceText: policies.assistanceText },
